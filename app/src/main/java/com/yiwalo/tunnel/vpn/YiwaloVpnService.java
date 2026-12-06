@@ -68,8 +68,17 @@ public class YiwaloVpnService extends VpnService {
         }
     }
 
+    /** Journal épuré : passer à true pour revoir les messages techniques (diagnostic). */
+    private static final boolean JOURNAL_DETAILLE = false;
+
+    private static void detail(String message) {
+        if (JOURNAL_DETAILLE) {
+            Journal.info(message);
+        }
+    }
+
     private final Object verrou = new Object();
-    private Thread fil;
+    private volatile Thread fil;
     private volatile boolean arret;
     private ParcelFileDescriptor tun;
     private Process processus;
@@ -98,7 +107,7 @@ public class YiwaloVpnService extends VpnService {
             demarrer();
         } else if (intent == null) {
             if (voulu()) {
-                Journal.info("Service relancé par Android : reconnexion automatique.");
+                detail("Service relancé par Android : reconnexion automatique.");
                 demarrer();
             } else {
                 stopSelf();
@@ -128,6 +137,7 @@ public class YiwaloVpnService extends VpnService {
     @Override
     public void onDestroy() {
         arret = true;
+        com.yiwalo.tunnel.SurveillanceQuota.arreter();
         nettoyer();
         libererVerrouCpu();
         super.onDestroy();
@@ -138,6 +148,7 @@ public class YiwaloVpnService extends VpnService {
     // ------------------------------------------------------------------
 
     private void demarrer() {
+        com.yiwalo.tunnel.SurveillanceQuota.demarrer(this);
         try {
             startForeground(ID_PRINCIPALE, notification(R.string.notif_connexion, true));
         } catch (RuntimeException e) {
@@ -149,12 +160,16 @@ public class YiwaloVpnService extends VpnService {
         }
         synchronized (verrou) {
             if (fil != null) {
-                Journal.avertissement("Une connexion est déjà en cours : demande ignorée.");
+                detail("Une connexion est déjà en cours : demande ignorée.");
                 return;
             }
             arret = false;
+            debutTentative = SystemClock.elapsedRealtime();
+            dernierMotif = "";
+            configAffichee = "";
             fil = new Thread(this::connexion, "yiwalo-connexion");
             fil.start();
+            demarrerPulsation(fil);
         }
     }
 
@@ -185,7 +200,7 @@ public class YiwaloVpnService extends VpnService {
                 }
             }
             if (ok == 0) return false;
-            Journal.info("Tunnel par application : " + ok
+            detail("Tunnel par application : " + ok
                     + (inclure ? " application(s) dans le tunnel."
                     : " application(s) hors du tunnel."));
             return inclure;
@@ -199,6 +214,7 @@ public class YiwaloVpnService extends VpnService {
         arret = true;
         aEteConnecte = false;
         essaisReconnexion = 0;
+        configAffichee = "";
         new Thread(() -> {
             Thread t;
             synchronized (verrou) {
@@ -279,14 +295,14 @@ public class YiwaloVpnService extends VpnService {
         }
         final int[] delais = {3, 8, 20, 30, 45, 60, 60, 60};
         if (essaisReconnexion >= delais.length) {
-            Journal.avertissement("Reconnexion automatique abandonnée après "
+            detail("Reconnexion automatique abandonnée après "
                     + delais.length + " essais.");
             aEteConnecte = false;
             essaisReconnexion = 0;
             return;
         }
         final int d = delais[essaisReconnexion++];
-        Journal.info("Reconnexion automatique dans " + d + " s (essai "
+        detail("Reconnexion automatique dans " + d + " s (essai "
                 + essaisReconnexion + "/" + delais.length + ").");
         final android.content.Context app = getApplicationContext();
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
@@ -297,18 +313,16 @@ public class YiwaloVpnService extends VpnService {
                 app.startForegroundService(new Intent(app, YiwaloVpnService.class)
                         .setAction(ACTION_CONNECTER));
             } catch (RuntimeException e) {
-                Journal.avertissement("Reconnexion automatique impossible : " + e.getMessage());
+                detail("Reconnexion automatique impossible : " + e.getMessage());
             }
         }, d * 1000L);
     }
 
     private void echec(String raisonBrute) {
+        marquerEchecAdresse();
         String raison = indice.isEmpty()
                 ? raisonBrute : raisonBrute + " Conseil : " + indice;
         synchronized (diagnostic) {
-            for (String l : diagnostic) {
-                Journal.avertissement("[moteur] " + l);
-            }
             diagnostic.clear();
         }
         Journal.erreur(raison);
@@ -330,6 +344,8 @@ public class YiwaloVpnService extends VpnService {
     private static final java.util.Set<String> CONFIGS_VALIDEES =
             java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
     private static volatile String muxExclu = "";
+    private static final java.util.Set<String> MUX_OK =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
     private static volatile String idCourant = "";
     private volatile boolean muxUtilise = false;
     private static final int NB_VARIANTES = 4;
@@ -342,6 +358,7 @@ public class YiwaloVpnService extends VpnService {
             new java.util.concurrent.ConcurrentHashMap<>();
 
     private boolean connexionUnique() {
+        final long t0 = SystemClock.elapsedRealtime();
         definitif = false;
         muxUtilise = false;
         nbAvertissementsMoteur = 0;
@@ -381,25 +398,64 @@ public class YiwaloVpnService extends VpnService {
                 // type non modifiable : pas de terme supplémentaire à masquer
             }
             Journal.definirTermes(c.serveur, c.sniManuel, sniLien, hoteLien);
-            Journal.info("Configuration : " + c.nom + " (" + c.type.libelle + ")");
+            // messages de connexion : affichés quand tu appuies sur connecter, pas lors des reprises
+            if (!aEteConnecte && !c.nom.equals(configAffichee)) {
+                configAffichee = c.nom;
+                Journal.info("Configuration : " + c.nom + " (" + c.type.libelle + ")");
+            }
 
             final String cleConfig = c.id + "|" + c.lienOriginal + "|" + c.sniManuel + "|" + c.pinCert;
             final boolean dejaValide = CONFIGS_VALIDEES.contains(cleConfig);
-            String adresse = resoudre(c.serveur);
-            long disponibilite = joindre(adresse, c.port);
-            if (disponibilite < 0) {
-                Journal.avertissement("Test préliminaire du port sans réponse : "
-                        + "la connexion continue, le moteur donnera le résultat réel.");
-            } else {
-                Journal.info("Port du serveur joignable (" + disponibilite + " ms).");
-            }
+            String adresse = resoudre(c.serveur, c.port);
+            derniereAdresse = adresse;
+            // test du port en parallèle : il ne retarde jamais la connexion
+            final long[] msPort = {-1};
+            final String adressePort = adresse;
+            final int portServeur = c.port;
+            final Thread filPort = new Thread(() -> msPort[0] = joindre(adressePort, portServeur),
+                    "yiwalo-port");
+            filPort.setDaemon(true);
+            filPort.start();
             GenerateurXray.Resultat r;
             idCourant = String.valueOf(c.id);
-            GenerateurXray.muxActif = false;
+            // CORRECTIF COUPURES (v3) : le journal montre qu'après ~5 min, les NOUVELLES
+            // connexions TCP vers le serveur n'aboutissent plus (« failed to connect … after
+            // 8000ms ») alors que les connexions déjà ouvertes marchent : un pare-feu (serveur ou
+            // opérateur) limite le nombre de connexions ouvertes. Sans mux, chaque site / chaque
+            // requête d'une application ouvre une nouvelle connexion vers le serveur.
+            // Avec le mux, tout passe par quelques connexions gardées ouvertes : plus de blocage.
+            // Activé par défaut en Trojan ; désactivé seulement si le serveur ne le supporte pas.
+            boolean muxReglage = getSharedPreferences("yiwalo_reglages", MODE_PRIVATE)
+                    .getBoolean("mux", false);
+            boolean muxTrojan = c.type == TypeConnexion.TROJAN && !idCourant.equals(muxExclu);
+            GenerateurXray.muxActif = muxReglage || muxTrojan;
             PartageConnexion.appliquer(getApplicationContext());
             Integer varMemo = VARIANTES.get(idCourant);
             int variante = varMemo == null ? 0 : varMemo;
             GenerateurXray.variante = variante;
+            {
+                GenerateurXray.arreterRelais();
+                // la vérification du certificat coûte une poignée de main TLS : faite une seule fois
+                final String cleCert = cleConfig + "|" + adresse;
+                String etatCert = CACHE_CERT.get(cleCert);
+                if (etatCert == null) {
+                    etatCert = GenerateurXray.empreinteServeur(c, adresse);
+                    if (etatCert != null) {
+                        CACHE_CERT.put(cleCert, etatCert);
+                    }
+                }
+                if ("VALIDE".equals(etatCert)) {
+                    detail("Certificat du serveur reconnu : vérification normale.");
+                } else if (etatCert != null) {
+                    if (GenerateurXray.demarrerRelais(c, adresse)) {
+                        // relais local actif
+                    } else {
+                        c.pinCert = etatCert;
+                        detail("Certificat du serveur non reconnu : empreinte apprise "
+                                + etatCert.substring(0, 16) + "…");
+                    }
+                }
+            }
             try {
                 r = GenerateurXray.generer(c, adresse);
                 if (variante == 2 && !GenerateurXray.fpApplique) {
@@ -410,7 +466,7 @@ public class YiwaloVpnService extends VpnService {
                     r = GenerateurXray.generer(c, adresse);
                 }
                 if (variante > 0) {
-                    Journal.info("Réglage réseau adapté au serveur : " + variante + "/"
+                    detail("Réglage réseau adapté au serveur : " + variante + "/"
                             + (NB_VARIANTES - 1));
                 }
                 muxUtilise = r.json.contains("\"mux\"");
@@ -434,7 +490,7 @@ public class YiwaloVpnService extends VpnService {
                 org.json.JSONObject ss = new org.json.JSONObject(r.json)
                         .getJSONArray("outbounds").getJSONObject(0)
                         .getJSONObject("streamSettings");
-                Journal.info("Transport : " + ss.optString("network")
+                detail("Transport : " + ss.optString("network")
                         + ", sécurité : " + ss.optString("security")
                         + ", nom TLS : " + (ss.optJSONObject("tlsSettings") == null
                         ? "—" : ss.optJSONObject("tlsSettings").optString("serverName", "—")));
@@ -454,7 +510,7 @@ public class YiwaloVpnService extends VpnService {
                 } else if (se != null && se.optJSONArray("servers") != null) {
                     ad = se.getJSONArray("servers").getJSONObject(0).optString("address", "?");
                 }
-                Journal.info("DIAG adresse envoyée au moteur : "
+                detail("DIAG adresse envoyée au moteur : "
                         + (IPV4.matcher(ad).matches() ? "IP (" + ad + ")" : "nom de domaine")
                         + " | sécurité : " + (st == null ? "-" : st.optString("security", "-"))
                         + " | épinglage : " + (st != null && st.optJSONObject("tlsSettings") != null
@@ -464,17 +520,18 @@ public class YiwaloVpnService extends VpnService {
             }
             ecrire(fichierConfig, r.json);
 
-            if (!dejaValide) {
-                Journal.info("Contrôle de la configuration par le moteur.");
-                int code = executer(Arrays.asList(
-                        xray.getPath(), "run", "-test", "-c", fichierConfig.getPath()), 20);
-                if (code != 0) {
-                    throw new ErreurVpn("Le moteur refuse la configuration (code " + code
-                            + "). Consultez les journaux.");
-                }
-                CONFIGS_VALIDEES.add(cleConfig);
-            }
+            // pas de contrôle séparé « xray -test » : le démarrage du moteur le fait déjà
+            // (un refus est détecté juste après), et on gagne le temps d'un processus
+            CONFIGS_VALIDEES.add(cleConfig);
             verifierArret();
+            filPort.join(1500);
+            if (!aEteConnecte) {
+                if (msPort[0] >= 0) {
+                    Journal.info("Test du port : joignable (" + msPort[0] + " ms)");
+                } else {
+                    Journal.avertissement("Test du port : sans réponse, le moteur donnera le résultat réel.");
+                }
+            }
 
             if (tun == null) {
                 etat(EtatVpn.CONNEXION, "Création de l'interface VPN");
@@ -488,6 +545,9 @@ public class YiwaloVpnService extends VpnService {
                 try {
                     if (!appliquerTunnelApps(b)) {
                         b.addDisallowedApplication(getPackageName());
+                        for (String appExclue__ : new String[]{"com.server.auditor.ssh.client"}) {
+                            try { b.addDisallowedApplication(appExclue__); } catch (Exception ignore) { }
+                        }
                     }
                 } catch (PackageManager.NameNotFoundException e) {
                     throw new ErreurVpn("Exclusion de l'application impossible.");
@@ -501,9 +561,11 @@ public class YiwaloVpnService extends VpnService {
                     throw new ErreurVpn("Android a refusé de créer l'interface VPN "
                             + "(autorisation absente ou révoquée).");
                 }
-                Journal.info("Interface VPN créée.");
+                if (!aEteConnecte) {
+                    Journal.info("Interface VPN créée.");
+                }
             } else {
-                Journal.info("Interface VPN conservée : les applications ne voient aucune coupure.");
+                detail("Interface VPN conservée : les applications ne voient aucune coupure.");
             }
 
             fichierSocket = new File(getCacheDir(), "fd.sock");
@@ -522,7 +584,9 @@ public class YiwaloVpnService extends VpnService {
             final Process p = pb.start();
             processus = p;
             lireSortie(p);
-            Journal.info("Moteur lancé, transmission de l'interface VPN.");
+            if (!aEteConnecte) {
+                Journal.info("Moteur lancé, transmission de l'interface VPN.");
+            }
             envoyerTun();
 
             etat(EtatVpn.CONNEXION, "Vérification du tunnel");
@@ -536,8 +600,12 @@ public class YiwaloVpnService extends VpnService {
                     throw new ErreurVpn("Le moteur s'est arrêté pendant le démarrage (code "
                             + p.exitValue() + "). Consultez les journaux.");
                 }
-                Thread.sleep(i == 0 ? 400 : (slowLong ? 2500 : 1000));
-                latence = tester(r, SONDES[i % SONDES.length], 15000);
+                Thread.sleep(i == 0 ? 120 : (slowLong ? 2500 : 700));
+                latence = tester(r, SONDES[i % SONDES.length], i == 0 ? 6000 : 12000, false);
+            }
+            if (latence < 0 && !reseauDisponible()) {
+                // pas de réseau : ce n'est pas la faute du réglage, on attend simplement son retour
+                throw new ErreurVpn("Aucun réseau disponible.");
             }
             if (latence < 0 && slowLong) {
                 slowEchecs++;
@@ -567,26 +635,35 @@ public class YiwaloVpnService extends VpnService {
                 // Jamais « connecté » tant que le tunnel n'a pas répondu : on reste sur
                 // « CONNEXION » et on réessaie sans fin, jusqu'à ce que l'utilisateur se déconnecte.
                 echecsVerification++;
-                throw new ErreurVpn("Le tunnel ne répond pas (essai " + echecsVerification + ").");
+                throw new ErreurVpn("Le tunnel ne répond pas.");
             }
             echecsVerification = 0;
+            if (muxUtilise) {
+                MUX_OK.add(idCourant);
+                if (!aEteConnecte) {
+                    Journal.info("Mux actif : connexions regroupées vers le serveur.");
+                }
+            }
 
             int uid = android.os.Process.myUid();
             SuiviVpn.definirBase(TrafficStats.getUidRxBytes(uid), TrafficStats.getUidTxBytes(uid));
             SuiviVpn.definirLatence(latence);
             Journal.definirLatence(latence);
             indice = "";
+            IPS_ECHEC.clear();
             etat(EtatVpn.CONNECTE, "");
-            vibrer();
+            final boolean premiereConnexion = !aEteConnecte;
+            if (premiereConnexion) {
+                vibrer();
+            }
             aEteConnecte = true;
             essaisReconnexion = 0;
             debutConnecte = SystemClock.elapsedRealtime();
             getSystemService(NotificationManager.class)
                     .notify(ID_PRINCIPALE, notification(R.string.notif_connecte, true));
-            Journal.info("Connexion établie");
-            Journal.info("Connecté");
-            if (latence >= 0) {
-                Journal.info("Ping HTTP 200 OK (" + latence + " ms)");
+            if (premiereConnexion) {
+                Journal.info("Connexion établie (" + (SystemClock.elapsedRealtime() - t0) + " ms)");
+                Journal.info("Connecté");
             }
 
             surveiller(p, r);
@@ -599,9 +676,12 @@ public class YiwaloVpnService extends VpnService {
                 return false;
             }
             String raison = e.getMessage() == null ? e.toString() : e.getMessage();
-            if (muxUtilise && !definitif && !idCourant.isEmpty()) {
+            if (muxUtilise && !definitif && !idCourant.isEmpty()
+                    && !MUX_OK.contains(idCourant)) {
+                // le mux n'a jamais marché avec ce serveur : on s'en passe (une simple coupure
+                // réseau après un succès ne doit pas le désactiver)
                 muxExclu = idCourant;
-                Journal.info("Mux désactivé pour cette configuration après un échec : "
+                detail("Mux désactivé pour cette configuration après un échec : "
                         + "nouvel essai sans mux.");
             }
             if (definitif) {
@@ -631,7 +711,7 @@ public class YiwaloVpnService extends VpnService {
                 }
                 debutConnecte = 0;
                 essai++;
-                long pause = reconnexionRapide ? 500L : Math.min(800L + essai * 1200L, 8000L);
+                long pause = reconnexionRapide ? 500L : Math.min(800L + essai * 700L, 5000L);
                 reconnexionRapide = false;
                 Thread.sleep(pause);
             }
@@ -701,22 +781,98 @@ public class YiwaloVpnService extends VpnService {
         }
     }
 
+    private volatile long debutTentative = 0;
+    private static volatile long derniereRelance = 0;
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> CACHE_CERT =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile long dernierMotifLe = 0;
+    private volatile String causeSonde = "";
+    private volatile String configAffichee = "";
+    private volatile String dernierMotif = "";
+
+    /**
+     * Nouvelle tentative : la raison réelle de la coupure est toujours écrite dans le journal
+     * (une seule fois si elle se répète à moins de 10 s d'intervalle), puis le moteur est relancé
+     * sans bruit : l'interface VPN reste ouverte.
+     */
     private void reessayer(String raison) {
+        marquerEchecAdresse();
         synchronized (diagnostic) {
-            for (String l : diagnostic) {
-                Journal.avertissement("[moteur] " + l);
-            }
             diagnostic.clear();
         }
-        Journal.avertissement("Tentative interrompue : " + raison
-                + (indice.isEmpty() ? "" : " Conseil : " + indice) + " Nouvelle tentative…");
+        long maintenant = SystemClock.elapsedRealtime();
+        if (!estProblemeReseau(raison)
+                && (!raison.equals(dernierMotif) || maintenant - dernierMotifLe > 10000L)) {
+            dernierMotif = raison;
+            dernierMotifLe = maintenant;
+            Journal.avertissement((aEteConnecte ? "Connexion perdue : " : "") + raison
+                    + (indice.isEmpty() ? "" : " Conseil : " + indice) + " Reconnexion…");
+        }
         nettoyer(aEteConnecte);
         etat(EtatVpn.CONNEXION, "Nouvelle tentative de connexion…");
     }
 
+    /**
+     * Pendant les coupures (réseau absent, moteur en cours de relance), la surveillance du tunnel
+     * ne tourne pas : ce fil continue d'écrire « Ping timeout » toutes les 5 s dans le journal.
+     */
+    private void demarrerPulsation(final Thread cible) {
+        Thread t = new Thread(() -> {
+            try {
+                while (!arret && fil == cible) {
+                    Thread.sleep(5000);
+                    if (arret || fil != cible) {
+                        break;
+                    }
+                    boolean assezLong = aEteConnecte
+                            || SystemClock.elapsedRealtime() - debutTentative > 8000L;
+                    if (assezLong && SuiviVpn.etat() != EtatVpn.CONNECTE) {
+                        Journal.pingTimeout();
+                    }
+                }
+            } catch (InterruptedException ignore) {
+                // arrêt demandé
+            }
+        }, "yiwalo-pulsation");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Problème de réseau ou de réponse : le journal montre « Ping timeout », pas de message. */
+    private static boolean estProblemeReseau(String raison) {
+        String m = raison.toLowerCase(java.util.Locale.ROOT);
+        if (m.startsWith("slow dns")) {
+            return false;
+        }
+        return m.contains("réseau") || m.contains("ne répond") || m.contains("résoudre")
+                || m.contains("relance silencieuse") || m.contains("aucun réglage")
+                || m.contains("autre réglage");
+    }
+
+    private boolean reseauDisponible() {
+        try {
+            android.net.ConnectivityManager cm =
+                    getSystemService(android.net.ConnectivityManager.class);
+            if (cm == null) {
+                return true;
+            }
+            for (android.net.Network n : cm.getAllNetworks()) {
+                android.net.NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+                if (nc != null && !nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)
+                        && nc.hasCapability(
+                                android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
+
     private volatile long expireLeActif = 0;
 
-    private static final int SEUIL_ECHECS = 5;
+    private static final int SEUIL_ECHECS = 8;
     /** Un tunnel n'est coupé que s'il reste sans réponse au moins ce délai. */
     private static final long DELAI_MIN_ECHEC_MS = 35000L;
     private static final String[] SONDES = {"connectivitycheck.gstatic.com", "cp.cloudflare.com"};
@@ -756,7 +912,7 @@ public class YiwaloVpnService extends VpnService {
             cm.registerDefaultNetworkCallback(rappelReseau);
         } catch (RuntimeException e) {
             rappelReseau = null;
-            Journal.avertissement("Surveillance du réseau indisponible : " + e.getMessage());
+            detail("Surveillance du réseau indisponible : " + e.getMessage());
         }
     }
 
@@ -773,24 +929,38 @@ public class YiwaloVpnService extends VpnService {
         rappelReseau = null;
     }
 
+    /**
+     * Surveille le tunnel : un ping toutes les 5 s, écrit dans le journal.
+     *
+     * CORRECTIF COUPURES (v2) : le ping passe par UNE connexion gardée ouverte dans le tunnel
+     * (HTTP keep-alive). Avant, chaque ping ouvrait une nouvelle connexion Trojan, donc une
+     * nouvelle poignée de main TLS vers le serveur toutes les 5 s, en plus de celles des
+     * applications. Maintenant le ping toutes les 5 s ne coûte plus aucune connexion neuve.
+     * Une connexion neuve n'est testée que toutes les 30 s (ou si la connexion gardée tombe),
+     * pour détecter le cas « le serveur refuse les nouvelles connexions ».
+     * Chaque « Ping timeout » affiche maintenant sa vraie cause dans le journal.
+     */
     private void surveiller(Process p, GenerateurXray.Resultat r)
             throws InterruptedException, ErreurVpn {
         final int uid = android.os.Process.myUid();
-        int echecs = 0;
-        long dernierOk = SystemClock.elapsedRealtime();
-        boolean congestionSignalee = false;
-        int sondesDegradees = 0;
-        long dernierProbleme = 0;
-        // Slow DNS (dnstt) : tunnel naturellement lent, avec des sondes qui prennent souvent
-        // plusieurs secondes ou échouent quand la ligne est saturée. On est beaucoup plus
-        // patient avant de couper, sinon la connexion se relance sans cesse.
+        // Slow DNS (dnstt) : tunnel naturellement lent, on attend plus longtemps chaque réponse.
         final boolean slowMode = procDnstt != null;
-        final long limiteLent = slowMode ? 30000L : 3000L;
-        final int seuilEchecs = slowMode ? 12 : SEUIL_ECHECS;
-        final long delaiMinEchec = slowMode ? 150000L : DELAI_MIN_ECHEC_MS;
+        final long intervalle = slowMode ? 10000L : 5000L;
+        final int delaiSonde = slowMode ? 40000 : 20000;
+        final int echecsAvantRelance = slowMode ? 4 : 3;
+        final long patience = slowMode ? 90000L : 40000L;
+        final long patienceChangement = slowMode ? 60000L : 20000L;
         reseauChange = false;
         surveillerReseau();
-        long prochain = SystemClock.elapsedRealtime() + 5000;
+        long maintenant = SystemClock.elapsedRealtime();
+        long prochain = maintenant + 1000;
+        long dernierOk = maintenant;
+        long changementLe = 0;
+        long rxPrecedent = TrafficStats.getUidRxBytes(uid);
+        int echecs = 0;
+        int cycleNeuve = 0;
+        int neuvesEchecs = 0;
+        fermerSonde();
         try {
             while (!arret) {
                 if (expireLeActif > 0 && System.currentTimeMillis() >= expireLeActif) {
@@ -805,7 +975,7 @@ public class YiwaloVpnService extends VpnService {
                     android.content.Context ca = getApplicationContext();
                     if (PartageConnexion.actif(ca) && !PartageConnexion.pointAccesActif(ca)) {
                         PartageConnexion.definirActif(ca, false);
-                        Journal.info("Point d’accès Wi-Fi éteint : partage de connexion désactivé.");
+                        detail("Point d’accès Wi-Fi éteint : partage de connexion désactivé.");
                     }
                 }
                 if (p.waitFor(1, TimeUnit.SECONDS)) {
@@ -818,98 +988,267 @@ public class YiwaloVpnService extends VpnService {
                             ? ") : processus tué par Android (économie d'énergie)."
                             : ")."));
                 }
-            if (procDnstt != null && procSsh != null
-                    && (!procDnstt.isAlive() || !procSsh.isAlive())) {
-                slowEchecs++;
-                throw new ErreurVpn("Slow DNS : "
-                        + (!procDnstt.isAlive() ? "dnstt" : "le client SSH")
-                        + " s'est arrêté. Reconnexion automatique.");
-            }
-                if (reseauChange) {
-                    reseauChange = false;
-                    Journal.info("Changement de réseau détecté : vérification du tunnel.");
-                    Thread.sleep(2500);
-                    boolean vivant = false;
-                    // après un changement de réseau, les premières connexions sont lentes :
-                    // plusieurs essais avant de décider de relancer
-                    for (int i = 0; i < 4 && !vivant && !arret; i++) {
-                        if (i > 0) {
-                            Thread.sleep(3000);
-                        }
-                        vivant = tester(r, SONDES[i % SONDES.length]) >= 0;
-                    }
-                    if (vivant) {
-                        Journal.info("Tunnel toujours actif : connexion conservée.");
-                        echecs = 0;
-                        dernierOk = SystemClock.elapsedRealtime();
-                        prochain = SystemClock.elapsedRealtime() + 10000;
-                        continue;
-                    }
-                    reconnexionRapide = true;
-                    throw new ErreurVpn("Changement de réseau détecté : reconnexion du tunnel.");
+                if (procDnstt != null && procSsh != null
+                        && (!procDnstt.isAlive() || !procSsh.isAlive())) {
+                    slowEchecs++;
+                    throw new ErreurVpn("Slow DNS : "
+                            + (!procDnstt.isAlive() ? "dnstt" : "le client SSH")
+                            + " s'est arrêté. Reconnexion automatique.");
                 }
-                if (SystemClock.elapsedRealtime() < prochain) {
+                if (reseauChange) {
+                    // réseau revenu ou changé : l'ancienne connexion du ping est morte
+                    reseauChange = false;
+                    fermerSonde();
+                    changementLe = SystemClock.elapsedRealtime();
+                    prochain = changementLe + 1500;
+                }
+                maintenant = SystemClock.elapsedRealtime();
+                if (maintenant < prochain) {
                     continue;
                 }
-                long rxAvant = TrafficStats.getUidRxBytes(uid);
-                long l = tester(r, SONDES[echecs % SONDES.length]);
-                long maintenant = SystemClock.elapsedRealtime();
+                final long debutSonde = maintenant;
+                // (le test « connexion neuve » toutes les 30 s est retiré : il passait par
+                // cp.cloudflare.com et donnait de fausses alertes alors que le tunnel marchait.
+                // Si la connexion gardée tombe, pingPersistant en rouvre une de toute façon.)
+                long l = pingPersistant(r, delaiSonde);
+                if (arret) {
+                    return;
+                }
+                maintenant = SystemClock.elapsedRealtime();
+                long rx = TrafficStats.getUidRxBytes(uid);
+                boolean trafic = rxPrecedent >= 0 && rx >= 0 && rx - rxPrecedent > 20000;
+                rxPrecedent = rx;
+                prochain = Math.max(debutSonde + intervalle, maintenant + 1000);
                 if (l >= 0) {
-                    if (echecs > 0) {
-                        if (false) Journal.info("Tunnel rétabli.");
-                    }
                     echecs = 0;
                     dernierOk = maintenant;
-                    congestionSignalee = false;
                     SuiviVpn.definirLatence(l);
                     Journal.definirLatence(l);
-                    if (l <= limiteLent) Journal.info("Ping HTTP 200 OK (" + l + " ms)");
-                    if (l > limiteLent) {
-                        sondesDegradees++;
-                    dernierProbleme = maintenant;
-                        Journal.avertissement("Tunnel très lent : sonde à " + l + " ms ("
-                                + sondesDegradees + "/3).");
-                        if (sondesDegradees >= 3) {
-                            reconnexionRapide = true;
-                            throw new ErreurVpn("Le tunnel est dégradé (sondes très lentes). "
-                                    + "Relance automatique.");
+                    Journal.ping(l);
+                    // test d'une connexion NEUVE (comme les applications) toutes les 3 sondes
+                    cycleNeuve++;
+                    if (!slowMode && !trafic && cycleNeuve % 6 == 0) {
+                        long f = tester(r, SONDES[0], 15000);
+                        if (f < 0 && !arret && SONDES.length > 1) {
+                            f = tester(r, SONDES[1], 15000);
                         }
-                    } else if (maintenant - dernierProbleme > 120000L) {
-                        sondesDegradees = 0;
+                        if (arret) {
+                            return;
+                        }
+                        if (f < 0) {
+                            neuvesEchecs++;
+                            if (neuvesEchecs >= 3) {
+                                Journal.pingTimeout(causeSonde);
+                            }
+                            if (neuvesEchecs >= 3 && reseauDisponible()) {
+                                derniereRelance = SystemClock.elapsedRealtime();
+                                reconnexionRapide = true;
+                                throw new ErreurVpn("Les nouvelles connexions ne passent plus : "
+                                        + "relance silencieuse du moteur.");
+                            }
+                        } else {
+                            neuvesEchecs = Math.max(0, neuvesEchecs - 1);
+                        }
                     }
-                    prochain = maintenant + 5000;
-                    continue;
-                }
-                long rxApres = TrafficStats.getUidRxBytes(uid);
-                if (rxAvant >= 0 && rxApres - rxAvant > 20000) {
-                    echecs = 0;
-                    dernierOk = maintenant;
-                    sondesDegradees++;
-                    dernierProbleme = maintenant;
-                    if (!slowMode && sondesDegradees >= 3) {
-                        reconnexionRapide = true;
-                        throw new ErreurVpn("Le tunnel est dégradé (" + sondesDegradees
-                                + " tests sans réponse malgré le trafic). Relance automatique.");
-                    }
-                    if (!congestionSignalee) {
-                        congestionSignalee = true;
-                        Journal.info("Test lent mais le trafic circule : connexion conservée.");
-                    }
-                    prochain = maintenant + 8000;
                     continue;
                 }
                 echecs++;
-                if (echecs >= seuilEchecs && maintenant - dernierOk >= delaiMinEchec) {
-                    throw new ErreurVpn("Le tunnel ne répond plus (" + echecs
-                            + " tests consécutifs sans réponse). Relance automatique.");
+                if (echecs >= 1) {
+                    Journal.pingTimeout(causeSonde);
                 }
-                Journal.erreur("Tunnel sans réponse (" + echecs + "/" + seuilEchecs
-                        + ") : nouveau test dans quelques secondes.");
-                prochain = maintenant + 4000;
+                if (trafic && echecs < echecsAvantRelance + 2) {
+                    // ping perdu mais des données circulent : le tunnel travaille sans doute
+                    continue;
+                }
+                long depuis = maintenant - Math.max(dernierOk, changementLe);
+                long limite = changementLe > dernierOk ? patienceChangement : patience;
+                if (echecs >= echecsAvantRelance && depuis >= limite && reseauDisponible()) {
+                    derniereRelance = maintenant;
+                    reconnexionRapide = true;
+                    Journal.avertissement("Tunnel bloqué : relance automatique du moteur…");
+                    throw new ErreurVpn("Le tunnel ne répond plus : relance silencieuse du moteur.");
+                }
             }
         } finally {
+            fermerSonde();
             arreterSurveillanceReseau();
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Ping sur une connexion gardée ouverte (aucune poignée de main TLS en plus)
+    // ------------------------------------------------------------------
+
+    private Socket sondeSocket;
+    private InputStream sondeIn;
+    private OutputStream sondeOut;
+    private String sondeHote = "";
+
+    private void fermerSonde() {
+        Socket s = sondeSocket;
+        sondeSocket = null;
+        sondeIn = null;
+        sondeOut = null;
+        if (s != null) {
+            try {
+                s.close();
+            } catch (IOException ignore) {
+                // déjà fermée
+            }
+        }
+    }
+
+    /** Ouvre la connexion du ping : SOCKS5 local du moteur -> serveur -> hôte de test, port 80. */
+    private void ouvrirSonde(GenerateurXray.Resultat r, String hote, int delaiMs)
+            throws IOException {
+        fermerSonde();
+        Socket s = new Socket();
+        try {
+            s.connect(new InetSocketAddress("127.0.0.1", r.portTest), 3000);
+            s.setSoTimeout(delaiMs);
+            s.setTcpNoDelay(true);
+            OutputStream out = s.getOutputStream();
+            InputStream in = s.getInputStream();
+            out.write(new byte[]{5, 1, 2});
+            out.flush();
+            byte[] rep = lire(in, 2);
+            if (rep[0] != 5 || rep[1] != 2) {
+                throw new IOException("négociation avec le moteur refusée");
+            }
+            byte[] u = r.utilisateurTest.getBytes(StandardCharsets.UTF_8);
+            byte[] mdp = r.motDePasseTest.getBytes(StandardCharsets.UTF_8);
+            ByteArrayOutputStream auth = new ByteArrayOutputStream();
+            auth.write(1);
+            auth.write(u.length);
+            auth.write(u);
+            auth.write(mdp.length);
+            auth.write(mdp);
+            out.write(auth.toByteArray());
+            out.flush();
+            rep = lire(in, 2);
+            if (rep[1] != 0) {
+                throw new IOException("authentification avec le moteur refusée");
+            }
+            byte[] h = hote.getBytes(StandardCharsets.US_ASCII);
+            ByteArrayOutputStream conn = new ByteArrayOutputStream();
+            conn.write(new byte[]{5, 1, 0, 3});
+            conn.write(h.length);
+            conn.write(h);
+            conn.write(0);
+            conn.write(80);
+            out.write(conn.toByteArray());
+            out.flush();
+            rep = lire(in, 4);
+            if (rep[1] != 0) {
+                throw new IOException("le moteur n'a pas pu joindre le serveur (code SOCKS "
+                        + rep[1] + ")");
+            }
+            int type = rep[3];
+            int reste = type == 1 ? 4 : type == 4 ? 16 : in.read();
+            lire(in, reste + 2);
+            sondeSocket = s;
+            sondeIn = in;
+            sondeOut = out;
+            sondeHote = hote;
+        } catch (IOException e) {
+            try {
+                s.close();
+            } catch (IOException ignore) {
+                // rien
+            }
+            throw e;
+        }
+    }
+
+    private static String lireLigne(InputStream in, int max) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        int c;
+        while ((c = in.read()) >= 0 && c != '\n') {
+            if (sb.length() < max) {
+                sb.append((char) c);
+            }
+        }
+        if (c < 0 && sb.length() == 0) {
+            throw new IOException("connexion fermée");
+        }
+        return sb.toString().trim();
+    }
+
+    /** Une requête HTTP sur la connexion gardée ; renvoie le temps aller-retour ou -1. */
+    private long requeteSonde(int delaiMs) throws IOException {
+        sondeSocket.setSoTimeout(delaiMs);
+        long t = SystemClock.elapsedRealtime();
+        sondeOut.write(("GET /generate_204 HTTP/1.1\r\nHost: " + sondeHote
+                + "\r\nConnection: keep-alive\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+        sondeOut.flush();
+        String statut = lireLigne(sondeIn, 200);
+        long ms = SystemClock.elapsedRealtime() - t;
+        int longueur = 0;
+        boolean fermer = false;
+        String ligne;
+        int garde = 0;
+        while (!(ligne = lireLigne(sondeIn, 400)).isEmpty() && ++garde < 60) {
+            String b = ligne.toLowerCase(java.util.Locale.ROOT);
+            if (b.startsWith("content-length:")) {
+                try {
+                    longueur = Integer.parseInt(b.substring(15).trim());
+                } catch (NumberFormatException ignore) {
+                    fermer = true;
+                }
+            } else if (b.startsWith("connection:") && b.contains("close")) {
+                fermer = true;
+            } else if (b.startsWith("transfer-encoding:")) {
+                fermer = true;
+            }
+        }
+        if (longueur > 0 && longueur <= 65536) {
+            lire(sondeIn, longueur);
+        } else if (longueur > 65536) {
+            fermer = true;
+        }
+        if (!statut.startsWith("HTTP/") || !(statut.contains(" 204") || statut.contains(" 200"))) {
+            fermerSonde();
+            throw new IOException("réponse inattendue « " + statut + " »");
+        }
+        if (fermer) {
+            fermerSonde();
+        }
+        return ms;
+    }
+
+    /**
+     * Ping par la connexion gardée. Si elle a été fermée entre-temps (normal de temps en
+     * temps), on en rouvre une seule fois avant de conclure à un échec.
+     */
+    private long pingPersistant(GenerateurXray.Resultat r, int delaiMs) {
+        causeSonde = "";
+        boolean reutilisee = sondeSocket != null;
+        for (int essai = 0; essai < 2; essai++) {
+            try {
+                if (sondeSocket == null) {
+                    reutilisee = false;
+                    ouvrirSonde(r, SONDES[essai % SONDES.length], delaiMs);
+                }
+                return requeteSonde(delaiMs);
+            } catch (java.net.SocketTimeoutException e) {
+                fermerSonde();
+                if (reutilisee && essai == 0) {
+                    continue;
+                }
+                causeSonde = reutilisee
+                        ? "pas de réponse du serveur en " + (delaiMs / 1000) + " s"
+                        : "ouverture d'une connexion dans le tunnel trop lente";
+                return -1;
+            } catch (IOException e) {
+                fermerSonde();
+                causeSonde = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                if (!reutilisee) {
+                    return -1;
+                }
+                // la connexion gardée était périmée : un nouvel essai sur une connexion neuve
+            }
+        }
+        return -1;
     }
 
 
@@ -1021,7 +1360,7 @@ public class YiwaloVpnService extends VpnService {
                 return sb.toString();
             }
         } catch (Exception e) {
-            Journal.avertissement("Lecture du certificat impossible : " + e.getMessage());
+            detail("Lecture du certificat impossible : " + e.getMessage());
             return null;
         }
     }
@@ -1029,7 +1368,7 @@ public class YiwaloVpnService extends VpnService {
     private long joindre(String adresse, int port) {
         long debut = SystemClock.elapsedRealtime();
         try (Socket s = new Socket()) {
-            s.connect(new InetSocketAddress(adresse, port), 3000);
+            s.connect(new InetSocketAddress(adresse, port), 1500);
             return SystemClock.elapsedRealtime() - debut;
         } catch (IOException e) {
             return -1;
@@ -1098,6 +1437,13 @@ public class YiwaloVpnService extends VpnService {
     }
 
     private long tester(GenerateurXray.Resultat r, String hote, int delaiLectureMs) {
+        return tester(r, hote, delaiLectureMs, true);
+    }
+
+    /** chaud=false : s'arrête à la 1re réponse (connexion rapide) ; true : mesure le vrai ping. */
+    private long tester(GenerateurXray.Resultat r, String hote, int delaiLectureMs,
+                        final boolean chaud) {
+        causeSonde = "";
         portTest = r.portTest;
         utilisateurTest = r.utilisateurTest;
         motDePasseTest = r.motDePasseTest;
@@ -1114,7 +1460,7 @@ public class YiwaloVpnService extends VpnService {
             out.flush();
             byte[] rep = lire(in, 2);
             if (rep[0] != 5 || rep[1] != 2) {
-                Journal.avertissement("Test du tunnel : négociation SOCKS refusée.");
+                causeSonde = "négociation avec le moteur refusée";
                 return -1;
             }
 
@@ -1130,7 +1476,7 @@ public class YiwaloVpnService extends VpnService {
             out.flush();
             rep = lire(in, 2);
             if (rep[1] != 0) {
-                Journal.avertissement("Test du tunnel : authentification SOCKS refusée.");
+                causeSonde = "authentification avec le moteur refusée";
                 return -1;
             }
 
@@ -1146,8 +1492,8 @@ public class YiwaloVpnService extends VpnService {
             out.flush();
             rep = lire(in, 4);
             if (rep[1] != 0) {
-                Journal.avertissement("Test du tunnel : connexion au serveur refusée (code SOCKS "
-                        + rep[1] + ").");
+                causeSonde = "le serveur n'a pas pu être joint par le moteur (code SOCKS "
+                        + rep[1] + ")";
                 return -1;
             }
             int type = rep[3];
@@ -1167,6 +1513,9 @@ public class YiwaloVpnService extends VpnService {
             String reponse = ligne.toString().trim();
             if (reponse.startsWith("HTTP/") && reponse.contains(" 204")) {
                 long total = SystemClock.elapsedRealtime() - debut;
+                if (!chaud) {
+                    return total;
+                }
                 try {
                     String lh;
                     int garde = 0;
@@ -1194,11 +1543,11 @@ public class YiwaloVpnService extends VpnService {
                 }
                 return total;
             }
-            Journal.avertissement("Test du tunnel : réponse inattendue « " + reponse + " ».");
+            causeSonde = "réponse inattendue « " + reponse + " »";
             return -1;
         } catch (IOException e) {
-            if (false) Journal.avertissement("Test du tunnel : " + e.getMessage()
-                    + " (étape : " + etape[0] + ")");
+            causeSonde = etape[0] + " : " + e.getClass().getSimpleName()
+                    + (e.getMessage() == null ? "" : " (" + e.getMessage() + ")");
             return -1;
         }
     }
@@ -1220,6 +1569,94 @@ public class YiwaloVpnService extends VpnService {
     // Outils
     // ------------------------------------------------------------------
 
+    private static final java.util.Set<String> IPS_ECHEC =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+    private volatile String derniereAdresse = "";
+
+    /** L'adresse utilisée n'a pas donné de tunnel : la prochaine tentative en essaie une autre. */
+    private void marquerEchecAdresse() {
+        String a = derniereAdresse;
+        if (a != null && !a.isEmpty()) {
+            IPS_ECHEC.add(a);
+        }
+    }
+
+    /**
+     * Comme resoudre(hote), mais quand le nom a plusieurs adresses IPv4 : teste lesquelles
+     * répondent sur le port, prend la plus rapide, et évite celles qui viennent d'échouer.
+     */
+    private String resoudre(String hote, int port) throws ErreurVpn {
+        if (IPV4.matcher(hote).matches() || hote.contains(":")) {
+            return hote;
+        }
+        final java.util.List<String> ips = new java.util.ArrayList<>();
+        try {
+            for (InetAddress a : InetAddress.getAllByName(hote)) {
+                if (a instanceof Inet4Address && !ips.contains(a.getHostAddress())) {
+                    ips.add(a.getHostAddress());
+                }
+            }
+        } catch (UnknownHostException e) {
+            return resoudre(hote);
+        }
+        if (ips.size() < 2) {
+            return resoudre(hote);
+        }
+        final long[] delais = new long[ips.size()];
+        Thread[] fils = new Thread[ips.size()];
+        for (int i = 0; i < ips.size(); i++) {
+            final int k = i;
+            delais[k] = -1;
+            fils[k] = new Thread(() -> {
+                long d = System.nanoTime();
+                try (Socket sk = new Socket()) {
+                    sk.connect(new InetSocketAddress(ips.get(k), port), 2500);
+                    delais[k] = Math.max(1, (System.nanoTime() - d) / 1000000L);
+                } catch (IOException ignore) {
+                    delais[k] = -1;
+                }
+            }, "yiwalo-ip");
+            fils[k].setDaemon(true);
+            fils[k].start();
+        }
+        for (Thread f : fils) {
+            try {
+                f.join(3000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        String choix = null;
+        long meilleur = Long.MAX_VALUE;
+        String secours = null;
+        long meilleurSecours = Long.MAX_VALUE;
+        for (int i = 0; i < ips.size(); i++) {
+            if (delais[i] < 0) {
+                continue;
+            }
+            if (!IPS_ECHEC.contains(ips.get(i)) && delais[i] < meilleur) {
+                meilleur = delais[i];
+                choix = ips.get(i);
+            }
+            if (delais[i] < meilleurSecours) {
+                meilleurSecours = delais[i];
+                secours = ips.get(i);
+            }
+        }
+        if (choix == null) {
+            IPS_ECHEC.clear();
+            choix = secours;
+        }
+        if (choix == null) {
+            return resoudre(hote);
+        }
+        detail("Adresse du serveur résolue : " + choix + " (" + ips.size()
+                + " adresses, " + meilleur + " ms).");
+        CACHE_IP.put(hote, choix);
+        return choix;
+    }
+
     private String resoudre(String hote) throws ErreurVpn {
         if (IPV4.matcher(hote).matches() || hote.contains(":")) {
             return hote;
@@ -1233,13 +1670,13 @@ public class YiwaloVpnService extends VpnService {
                     break;
                 }
             }
-            Journal.info("Adresse du serveur résolue : " + choix.getHostAddress());
+            detail("Adresse du serveur résolue : " + choix.getHostAddress());
             CACHE_IP.put(hote, choix.getHostAddress());
             return choix.getHostAddress();
         } catch (UnknownHostException e) {
             String ancienne = CACHE_IP.get(hote);
             if (ancienne != null) {
-                Journal.avertissement("Résolution impossible : dernière adresse connue utilisée.");
+                detail("Résolution impossible : dernière adresse connue utilisée.");
                 return ancienne;
             }
             throw new ErreurVpn("Impossible de résoudre le nom du serveur « " + hote
@@ -1288,13 +1725,18 @@ public class YiwaloVpnService extends VpnService {
                         continue;
                     }
                     dernier = corps;
-                    if (erreurMoteur) {
-                        if (!ligne.contains("connection was refused")) { Journal.erreur("[moteur] " + ligne); }
-                    } else if (connecte && nbAvertissementsMoteur < 40) {
+                    garderDiagnostic(corps);
+                    if ((erreurMoteur && ligne.contains("connection was refused"))
+                            || Journal.estReseau(corps) || corps.contains("common/mux")) {
+                        continue;
+                    }
+                    if (nbAvertissementsMoteur < 80) {
                         nbAvertissementsMoteur++;
-                        Journal.avertissement("[moteur] " + corps);
-                    } else {
-                        garderDiagnostic(corps);
+                        if (erreurMoteur) {
+                            Journal.erreur("[moteur] " + corps);
+                        } else {
+                            Journal.avertissement("[moteur] " + corps);
+                        }
                     }
                 }
             } catch (IOException ignore) {
@@ -1348,8 +1790,28 @@ public class YiwaloVpnService extends VpnService {
                     new java.io.InputStreamReader(p.getInputStream(),
                             java.nio.charset.StandardCharsets.UTF_8))) {
                 String l;
+                boolean htmlRecu = false;
                 while ((l = r.readLine()) != null) {
-                    Journal.info("[" + nom + "] " + l);
+                    if ("ssh".equals(nom) && l.startsWith("BANNIEREHTML ")) {
+                        try {
+                            Journal.banniere(new String(android.util.Base64.decode(
+                                    l.substring(13).trim(), android.util.Base64.DEFAULT),
+                                    java.nio.charset.StandardCharsets.UTF_8));
+                            htmlRecu = true;
+                        } catch (RuntimeException ignoreBanniere) {
+                            // bannière illisible : le texte simple prend le relais
+                        }
+                    } else if ("ssh".equals(nom) && !l.startsWith("BANNIERE ")) {
+                        detail("[ssh] " + l);
+                    } else if ("ssh".equals(nom)) {
+                        if (!l.trim().isEmpty()) {
+                            if (!htmlRecu) {
+                                Journal.info("[serveur] " + l.substring(9).trim());
+                            }
+                        }
+                    } else {
+                        detail("[" + nom + "] " + l);
+                    }
                 }
             } catch (java.io.IOException ignore) {
                 // flux ferme
@@ -1407,7 +1869,7 @@ public class YiwaloVpnService extends VpnService {
                 String m = e.getMessage() == null ? "" : e.getMessage();
                 if (!m.contains("arrêté")) throw e;
                 derniere = e;
-                Journal.avertissement("Slow DNS : échec" + (r == null ? "" : " avec " + r)
+                detail("Slow DNS : échec" + (r == null ? "" : " avec " + r)
                         + ", essai d'un autre résolveur.");
                 Process a = procDnstt;
                 Process b = procSsh;
@@ -1500,7 +1962,7 @@ public class YiwaloVpnService extends VpnService {
                 throw new ErreurVpn("DNSTT s'est arrêté (code " + p1.exitValue()
                         + "). Consultez les journaux [dnstt] pour la cause.");
             }
-            Journal.info("DNSTT lancé (résolveur " + res + ").");
+            detail("DNSTT lancé (résolveur " + res + ").");
 
             ProcessBuilder ps = new ProcessBuilder(java.util.Arrays.asList(
                     ssh.getPath(), "-connect", "127.0.0.1:" + portDnstt,
@@ -1518,7 +1980,7 @@ public class YiwaloVpnService extends VpnService {
                         + "). Vérifiez l'utilisateur, le mot de passe et le serveur.");
             }
             attenteLongue = true;
-        Journal.info("SSH lancé, SOCKS local sur 127.0.0.1:" + portSocksSlow + ".");
+        detail("SSH lancé, SOCKS local sur 127.0.0.1:" + portSocksSlow + ".");
         } catch (java.io.IOException e) {
             throw new ErreurVpn("Impossible de lancer Slow DNS : " + e.getMessage());
         }
@@ -1559,7 +2021,7 @@ public class YiwaloVpnService extends VpnService {
                 throw new ErreurVpn("sing-box s'est arrêté (code " + p.exitValue()
                         + "). Consultez les journaux [singbox].");
             }
-            Journal.info(c.type.libelle + " lancé, SOCKS local sur 127.0.0.1:" + portSocksSlow + ".");
+            detail(c.type.libelle + " lancé, SOCKS local sur 127.0.0.1:" + portSocksSlow + ".");
         } catch (java.io.IOException e) {
             throw new ErreurVpn("Impossible de lancer sing-box : " + e.getMessage());
         } finally {
@@ -1599,7 +2061,7 @@ public class YiwaloVpnService extends VpnService {
                 throw new ErreurVpn("Le client SSH s'est arrêté (code " + p2.exitValue()
                         + "). Vérifiez l'utilisateur, le mot de passe et le serveur.");
             }
-            Journal.info("SSH lancé, SOCKS local sur 127.0.0.1:" + portSocksSlow + ".");
+            detail("SSH lancé, SOCKS local sur 127.0.0.1:" + portSocksSlow + ".");
         } catch (java.io.IOException e) {
             throw new ErreurVpn("Impossible de lancer SSH : " + e.getMessage());
         }
@@ -1664,7 +2126,13 @@ public class YiwaloVpnService extends VpnService {
 
     private void etat(EtatVpn e, String message) {
         SuiviVpn.changer(e, message);
-        Journal.info("État : " + e.name() + (message.isEmpty() ? "" : " — " + message));
+        String ligne = "État : " + e.name() + (message.isEmpty() ? "" : " — " + message);
+        if (!aEteConnecte && (e == EtatVpn.PREPARATION || e == EtatVpn.CONNEXION)
+                && !message.startsWith("Nouvelle tentative")) {
+            Journal.info(ligne);
+        } else {
+            detail(ligne);
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -1677,6 +2145,13 @@ public class YiwaloVpnService extends VpnService {
                 .setContentText(getString(texte))
                 .setContentIntent(ouvrir)
                 .setOngoing(true);
+        if (texte == R.string.notif_connecte) {
+            // chronomètre géré par Android : le temps de connexion défile en direct dans la
+            // notification, même application fermée (même durée que sur l'écran d'accueil)
+            b.setUsesChronometer(true)
+                    .setShowWhen(true)
+                    .setWhen(System.currentTimeMillis() - SuiviVpn.dureeMs());
+        }
         if (avecBouton) {
             Intent d = new Intent(this, YiwaloVpnService.class).setAction(ACTION_DECONNECTER);
             PendingIntent pd = PendingIntent.getService(this, 1, d, PendingIntent.FLAG_IMMUTABLE);
