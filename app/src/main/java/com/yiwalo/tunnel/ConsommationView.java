@@ -167,19 +167,21 @@ final class ConsommationView extends LinearLayout {
         mois = petiteCarte(ctx, r2, "Ce mois-ci", true);
         tot = petiteCarte(ctx, r2, "30 derniers jours", false);
         addView(r2);
+        ((View) mois[3].getParent()).setOnClickListener(v -> choisirCycle());
+        mois[3].setText(libelleCycle(ctx));
 
         // ---- Alerte de quota
         LinearLayout q = Ui.carte(ctx);
         remplir(ctx, q);
-        q.addView(Ui.texte(ctx, "Alerte de quota", 18f, Ui.TEXTE, true));
+        q.addView(Ui.texte(ctx, "Alertes de quota", 18f, Ui.TEXTE, true));
         TextView desc = Ui.texte(ctx,
-                "Laisse vide pour ne pas avoir d'alerte. Notification à 50 pour cent, "
-                        + "80 pour cent puis 100 pour cent, selon le filtre choisi en haut "
-                        + "(écran ouvert).", 13f, Ui.DISCRET, false);
+                "Selon ta consommation réelle en données mobiles. Première limite : par jour "
+                        + "(notification). Deuxième limite : par mois (sirène et déconnexion du "
+                        + "VPN). Laisse vide pour désactiver.", 13f, Ui.DISCRET, false);
         desc.setPadding(0, Ui.dp(ctx, 4), 0, Ui.dp(ctx, 4));
         q.addView(desc);
-        q.addView(ligneQuota(ctx, "Limite par jour", "jour"));
-        q.addView(ligneQuota(ctx, "Limite par mois", "mois"));
+        q.addView(ligneQuota(ctx, "", "alerte"));
+        q.addView(ligneQuota(ctx, "", "coupure"));
         addView(q);
     }
 
@@ -230,14 +232,26 @@ final class ConsommationView extends LinearLayout {
         return new TextView[] { total, rx, tx, tt };
     }
 
+    @SuppressWarnings("deprecation")
     private View ligneQuota(final Context c, String indice, final String periode) {
+        LinearLayout bloc = new LinearLayout(c);
+        bloc.setOrientation(VERTICAL);
+
         LinearLayout r = new LinearLayout(c);
         r.setOrientation(HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
         r.setPadding(0, Ui.dp(c, 10), 0, 0);
 
         final EditText champ = Ui.champ(c, indice, ConsommationStore.limiteTexte(c, periode));
-        champ.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        // n'importe quel nombre : 1, 2, 1,2, 0.5 ... (virgule ou point, quel que soit le clavier)
+        champ.setKeyListener(new android.text.method.DigitsKeyListener() {
+            @Override public int getInputType() {
+                return InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL;
+            }
+            @Override protected char[] getAcceptedChars() {
+                return "0123456789.,".toCharArray();
+            }
+        });
         champ.setLayoutParams(new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         r.addView(champ);
@@ -246,30 +260,43 @@ final class ConsommationView extends LinearLayout {
         final TextView mo = boutonUnite(c, "Mo");
         final TextView go = boutonUnite(c, "Go");
         styleUnite(c, mo, go, unite[0]);
+        bloc.addView(r);
+
+        // ligne de contrôle : montre exactement la limite comprise par l'application
+        final TextView statut = Ui.texte(c, "", 13f, Ui.DISCRET, false);
+        statut.setPadding(Ui.dp(c, 4), Ui.dp(c, 4), 0, 0);
+        bloc.addView(statut);
+        final Runnable majStatut = () -> {
+            String t = champ.getText().toString();
+            double v = ConsommationStore.lireNombre(t);
+            if (t.trim().isEmpty() || v == 0) statut.setText("Aucune limite");
+            else if (v < 0) statut.setText("Valeur invalide");
+            else statut.setText("Limite : " + taille(ConsommationStore.limiteOctets(c, periode)));
+        };
+        majStatut.run();
 
         champ.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int d) { }
             @Override public void onTextChanged(CharSequence s, int a, int b, int d) { }
             @Override public void afterTextChanged(Editable e) {
                 ConsommationStore.definirLimite(c, periode, e.toString(), unite[0]);
+                majStatut.run();
             }
         });
         champ.setOnFocusChangeListener((v, a) -> {
             if (!a && champ.getText().length() > 0) demanderPermission();
         });
-        mo.setOnClickListener(v -> choisir(c, champ, periode, unite, 0, mo, go));
-        go.setOnClickListener(v -> choisir(c, champ, periode, unite, 1, mo, go));
+        View.OnClickListener choixUnite = v -> {
+            unite[0] = v == go ? 1 : 0;
+            styleUnite(c, mo, go, unite[0]);
+            ConsommationStore.definirLimite(c, periode, champ.getText().toString(), unite[0]);
+            majStatut.run();
+        };
+        mo.setOnClickListener(choixUnite);
+        go.setOnClickListener(choixUnite);
         r.addView(mo);
         r.addView(go);
-        return r;
-    }
-
-    private void choisir(Context c, EditText champ, String periode, int[] unite, int valeur,
-                         TextView mo, TextView go) {
-        unite[0] = valeur;
-        styleUnite(c, mo, go, valeur);
-        ConsommationStore.definirLimite(c, periode, champ.getText().toString(), valeur);
-        if (champ.getText().length() > 0) demanderPermission();
+        return bloc;
     }
 
     private TextView boutonUnite(Context c, String s) {
@@ -351,6 +378,39 @@ final class ConsommationView extends LinearLayout {
         }
     }
 
+    private static String libelleCycle(Context c) {
+        int j = ConsoSysteme.jourCycle(c);
+        return j == 1 ? "Ce mois-ci" : "Cycle depuis le " + j;
+    }
+
+    /** Jour de début du cycle de données (celui des paramètres Android / de l'opérateur). */
+    private void choisirCycle() {
+        final Context c = getContext();
+        final EditText e = new EditText(c);
+        e.setInputType(InputType.TYPE_CLASS_NUMBER);
+        e.setText(String.valueOf(ConsoSysteme.jourCycle(c)));
+        e.setSelectAllOnFocus(true);
+        e.setPadding(Ui.dp(c, 20), Ui.dp(c, 12), Ui.dp(c, 20), Ui.dp(c, 12));
+        new android.app.AlertDialog.Builder(c)
+                .setTitle(T.t("Début du cycle de données"))
+                .setMessage(T.t("Jour du mois (1 à 31) où ton cycle commence, comme dans les "
+                        + "paramètres Android ou chez ton opérateur."))
+                .setView(e)
+                .setPositiveButton(T.t("OK"), (d, w) -> {
+                    int j = 1;
+                    try {
+                        j = Integer.parseInt(e.getText().toString().trim());
+                    } catch (NumberFormatException ignore) { }
+                    j = Math.max(1, Math.min(31, j));
+                    c.getSharedPreferences("yiwalo_reglages", Context.MODE_PRIVATE)
+                            .edit().putInt("conso_cycle", j).apply();
+                    mois[3].setText(libelleCycle(c));
+                    lancerReleve();
+                })
+                .setNegativeButton(T.t("Annuler"), null)
+                .show();
+    }
+
     private void ouvrirReglagesAcces() {
         Context c = getContext();
         Intent i = new Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS);
@@ -372,7 +432,7 @@ final class ConsommationView extends LinearLayout {
     // ------------------------------------------------------------------ Mise à jour
 
     private void maj() {
-        sessDuree.setText(t0 > 0 ? duree(SystemClock.elapsedRealtime() - t0) : "--:--:--");
+        majSession();
         if (tics++ % 5 == 0) lancerReleve();
     }
 
@@ -386,30 +446,27 @@ final class ConsommationView extends LinearLayout {
             exe.execute(() -> {
                 try {
                     long[][] r = null;
-                    boolean sys = false;
+                    int statut = 0; // 0 = valeurs réelles, 1 = accès refusé, 2 = indisponible
                     try {
                         if (ConsoSysteme.permis(c)) {
                             r = ConsoSysteme.releve(c, m);
-                            sys = true;
+                        } else {
+                            statut = 1;
                         }
                     } catch (RuntimeException e) {
                         r = null;
-                        sys = false;
+                        statut = ConsoSysteme.permis(c) ? 2 : 1;
                     }
-                    if (r == null) {
-                        // sans autorisation : estimation sur les données mobiles du téléphone
-                        ConsommationStore.echantillonner(c);
-                        r = new long[][]{ConsommationStore.jour(c, 0), ConsommationStore.jour(c, 1),
-                                ConsommationStore.semaine(c), ConsommationStore.mois(c),
-                                ConsommationStore.total(c)};
-                    } else {
-                        ConsommationStore.verifierExterne(c, r[0][0] + r[0][1], r[3][0] + r[3][1]);
+                    if (r != null) {
+                        if (m == ConsoSysteme.MOBILE) {
+                            ConsommationStore.verifierCycle(c, r[0][0] + r[0][1], r[3][0] + r[3][1]);
+                        }
                     }
                     final long[][] res = r;
-                    final boolean s = sys;
+                    final int st = statut;
                     h.post(() -> {
                         releveEnCours = false;
-                        if (m == mode) appliquer(res, s);
+                        if (m == mode) appliquer(res, st);
                     });
                 } catch (RuntimeException e) {
                     h.post(() -> releveEnCours = false);
@@ -420,27 +477,57 @@ final class ConsommationView extends LinearLayout {
         }
     }
 
-    private void appliquer(long[][] r, boolean sys) {
-        carteAcces.setVisibility(sys ? GONE : VISIBLE);
+    /** Session VPN réelle : octets échangés par YIWALO depuis la connexion, et durée de connexion. */
+    private void majSession() {
+        long rx = SuiviVpn.totalRx();
+        long tx = SuiviVpn.totalTx();
+        long ms = SuiviVpn.dureeMs();
+        if (ms > 0 && rx >= 0 && tx >= 0) {
+            sessTotal.setText(taille(rx + tx));
+            sessRx.setText(taille(rx));
+            sessTx.setText(taille(tx));
+            sessDuree.setText(duree(ms));
+        } else {
+            sessTotal.setText("--");
+            sessRx.setText("--");
+            sessTx.setText("--");
+            sessDuree.setText("--:--:--");
+        }
+    }
+
+    private void vider() {
+        aujTotal.setText("--");
+        aujRx.setText("--");
+        aujTx.setText("--");
+        aujPctRx.setText("");
+        aujPctTx.setText("");
+        donut.set(0, 0, "--");
+        for (TextView[] v : new TextView[][]{hier, sem, mois, tot}) {
+            v[0].setText("--");
+            v[1].setText("↓ --");
+            v[2].setText("↑ --");
+        }
+    }
+
+    private void appliquer(long[][] r, int statut) {
+        carteAcces.setVisibility(statut == 1 ? VISIBLE : GONE);
         String[] filtres = {"Wi-Fi + données mobiles", "données mobiles", "Wi-Fi"};
-        sousTitre.setText(sys
-                ? "Tout le téléphone · " + filtres[mode] + " · toutes les applications"
-                : "Estimation des données mobiles de tout le téléphone. Autorise l’accès "
-                + "ci-dessous pour la valeur réelle.");
+        if (statut == 0) {
+            sousTitre.setText("Tout le téléphone · " + filtres[mode]
+                    + " · toutes les applications · valeurs mesurées par Android");
+        } else if (statut == 1) {
+            sousTitre.setText("Autorise l’accès « Utilisation » ci-dessous pour afficher la "
+                    + "consommation réelle.");
+        } else {
+            sousTitre.setText("Les statistiques réseau d’Android sont indisponibles pour le moment.");
+        }
+        if (r == null) {
+            vider();
+            tot[3].setText("30 derniers jours");
+            return;
+        }
 
         long[] auj = r[0];
-        long now = SystemClock.elapsedRealtime();
-        if (baseSess == null || auj[0] < baseSess[0] || auj[1] < baseSess[1]) {
-            baseSess = auj.clone();
-            t0 = now;
-        }
-        long sr = auj[0] - baseSess[0];
-        long st = auj[1] - baseSess[1];
-        sessTotal.setText(taille(sr + st));
-        sessRx.setText(taille(sr));
-        sessTx.setText(taille(st));
-        sessDuree.setText(duree(now - t0));
-
         long ta = auj[0] + auj[1];
         aujTotal.setText(taille(ta));
         aujRx.setText(taille(auj[0]));
@@ -452,8 +539,9 @@ final class ConsommationView extends LinearLayout {
         remplirPetite(hier, r[1]);
         remplirPetite(sem, r[2]);
         remplirPetite(mois, r[3]);
+        mois[3].setText(libelleCycle(getContext()));
         remplirPetite(tot, r[4]);
-        tot[3].setText(sys ? "30 derniers jours" : "Total");
+        tot[3].setText("30 derniers jours");
     }
 
     @Override protected void onAttachedToWindow() {

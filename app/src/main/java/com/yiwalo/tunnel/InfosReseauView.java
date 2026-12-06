@@ -226,7 +226,13 @@ final class InfosReseauView extends LinearLayout {
                 NetworkCapabilities nca = actif == null ? null : cm.getNetworkCapabilities(actif);
                 if (nca != null) {
                     ouvert = true;
-                    if (nca.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                    boolean actifEstVpn = nca.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+                    boolean valideAndroid = nca.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+                    // Avec un VPN, Android marque souvent le réseau VPN « non validé » alors que le
+                    // tunnel fonctionne : on regarde aussi le réseau physique et l'IP lue via le tunnel.
+                    boolean valideVpnOk = actifEstVpn && (!valides.isEmpty()
+                            || (ipCache != null && ipCacheViaVpn));
+                    if (valideAndroid || valideVpnOk) {
                         etat = "Connecté (Internet validé)";
                         etatCouleur = Ui.VERT;
                     } else {

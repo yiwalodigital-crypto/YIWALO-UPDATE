@@ -49,10 +49,44 @@ public class ReglagesView extends ScrollView {
         col.addView(Ui.section(ctx, en ? "SECURITY" : "SÉCURITÉ"));
         col.addView(carteVerrou());
 
+        col.addView(Ui.section(ctx, en ? "CONNECTION" : "CONNEXION"));
+        col.addView(carteStable());
+
         TextView note = Ui.texte(ctx, en ? "Changes apply instantly."
                 : "Les changements s’appliquent immédiatement.", 12f, Ui.DISCRET, false);
         note.setPadding(dp(4), dp(16), 0, 0);
         col.addView(note);
+    }
+
+    private View carteStable() {
+        final android.content.SharedPreferences pr =
+                ctx.getSharedPreferences("yiwalo_reglages", Context.MODE_PRIVATE);
+        LinearLayout carte = Ui.carte(ctx);
+        LinearLayout l = new LinearLayout(ctx);
+        l.setOrientation(LinearLayout.HORIZONTAL);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        l.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout t = new LinearLayout(ctx);
+        t.setOrientation(LinearLayout.VERTICAL);
+        t.addView(Ui.texte(ctx, en ? "Stable connection" : "Connexion stable", 16f, Ui.TEXTE, true));
+        t.addView(Ui.texte(ctx, en
+                ? "Keeps one shared link to the server. Fewer drops on unstable networks, slightly slower downloads. Applies at the next connection."
+                : "Garde une seule liaison partagée avec le serveur. Moins de coupures sur un réseau instable, téléchargements un peu plus lents. S’applique à la prochaine connexion.",
+                12f, Ui.DISCRET, false));
+        l.addView(t, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final android.widget.Switch sw = new android.widget.Switch(ctx);
+        sw.setThumbTintList(new android.content.res.ColorStateList(
+                new int[][]{{android.R.attr.state_checked}, {}},
+                new int[]{0xFFFFFFFF, sombre ? 0xFFCBD5E1 : 0xFF94A3B8}));
+        sw.setTrackTintList(new android.content.res.ColorStateList(
+                new int[][]{{android.R.attr.state_checked}, {}},
+                new int[]{Ui.BLEU, sombre ? 0xFF475569 : 0xFFCBD5E1}));
+        sw.setChecked(pr.getBoolean("mux", false));
+        sw.setOnCheckedChangeListener((b, coche) -> pr.edit().putBoolean("mux", coche).apply());
+        l.addView(sw);
+        carte.addView(l);
+        return carte;
     }
 
     private View carteVerrou() {

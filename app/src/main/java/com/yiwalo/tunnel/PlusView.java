@@ -85,42 +85,42 @@ public class PlusView extends ScrollView {
         menu.addView(Ui.section(ctx, "AJOUTER MANUELLEMENT"));
         LinearLayout ajout = Ui.carte(ctx);
         final ConfigStore magasin = new ConfigStore(ctx);
-        ajout.addView(Ui.rangee(ctx, R.drawable.ic_modifier, Ui.BLEU, "V2ray", "",
+        ajout.addView(Ui.rangee(ctx, R.drawable.ic_v2ray, Ui.BLEU, "V2ray", "",
                 () -> new ConfigurationsView(ctx, magasin).afficherSaisie()));
         ajout.addView(Ui.separateur(ctx));
-        ajout.addView(Ui.rangee(ctx, R.drawable.ic_configurations, Ui.VERT, "SSH", "",
+        ajout.addView(Ui.rangee(ctx, R.drawable.ic_terminal, Ui.VERT, "SSH", "",
                 () -> FormulaireSsh.ouvrir(ctx, magasin, null, () -> naviguer(1))));
         ajout.addView(Ui.separateur(ctx));
-        ajout.addView(Ui.rangee(ctx, R.drawable.ic_globe, Ui.VIOLET, "SlowDNS", "",
+        ajout.addView(Ui.rangee(ctx, R.drawable.ic_sablier, Ui.VIOLET, "SlowDNS", "",
                 () -> FormulaireSlowDns.ouvrir(ctx, magasin, null, () -> naviguer(1))));
         ajout.addView(Ui.separateur(ctx));
-        ajout.addView(Ui.rangee(ctx, R.drawable.ic_vitesse, Ui.ORANGE, "Hysteria2", "",
+        ajout.addView(Ui.rangee(ctx, R.drawable.ic_hysteria, Ui.ORANGE, "Hysteria2", "",
                 () -> FormulaireQuic.ouvrir(ctx, magasin, null, TypeConnexion.HYSTERIA2,
                         () -> naviguer(1))));
         ajout.addView(Ui.separateur(ctx));
-        ajout.addView(Ui.rangee(ctx, R.drawable.ic_vitesse, Ui.BLEU, "TUIC", "",
+        ajout.addView(Ui.rangee(ctx, R.drawable.ic_eclair, Ui.BLEU, "TUIC", "",
                 () -> FormulaireQuic.ouvrir(ctx, magasin, null, TypeConnexion.TUIC,
                         () -> naviguer(1))));
         ajout.addView(Ui.separateur(ctx));
-        ajout.addView(Ui.rangee(ctx, R.drawable.ic_cle, Ui.ROSE, "UDP Custom", "",
+        ajout.addView(Ui.rangee(ctx, R.drawable.ic_udp, Ui.ROSE, "UDP Custom", "",
                 () -> FormulaireQuic.ouvrir(ctx, magasin, null, TypeConnexion.HYSTERIA2,
                         () -> naviguer(1))));
         menu.addView(ajout);
 
         menu.addView(Ui.section(ctx, "OUTILS"));
         LinearLayout outils = Ui.carte(ctx);
-        outils.addView(Ui.rangee(ctx, R.drawable.ic_globe, Ui.ORANGE, "Partage de connexion", "",
+        outils.addView(Ui.rangee(ctx, R.drawable.ic_hotspot, Ui.ORANGE, "Partage de connexion", "",
                 () -> page(new PartageView(ctx, retour))));
         outils.addView(Ui.separateur(ctx));
-        outils.addView(Ui.rangee(ctx, R.drawable.ic_signal, Ui.VERT, "RECHERCHE D'IP",
+        outils.addView(Ui.rangee(ctx, R.drawable.ic_recherche, Ui.VERT, "RECHERCHE D'IP",
                 "",
                 () -> page(new ChercheurIpView(ctx, retour))));
         outils.addView(Ui.separateur(ctx));
-        outils.addView(Ui.rangee(ctx, R.drawable.ic_globe, Ui.BLEU, "Vérification IP", "", () -> page(new VerificationIpView(ctx, retour))));
+        outils.addView(Ui.rangee(ctx, R.drawable.ic_bouclier, Ui.BLEU, "Vérification IP", "", () -> page(new VerificationIpView(ctx, retour))));
         outils.addView(Ui.separateur(ctx));
-        outils.addView(Ui.rangee(ctx, R.drawable.ic_signal, Ui.BLEU, "Informations réseau", "", () -> page(new InfosReseauPage(ctx, retour))));
+        outils.addView(Ui.rangee(ctx, R.drawable.ic_wifi, Ui.BLEU, "Informations réseau", "", () -> page(new InfosReseauPage(ctx, retour))));
         outils.addView(Ui.separateur(ctx));
-        outils.addView(Ui.rangee(ctx, R.drawable.ic_signal, Ui.VIOLET, "Host checker", "", () -> page(new HostCheckerView(ctx, retour))));
+        outils.addView(Ui.rangee(ctx, R.drawable.ic_serveur, Ui.VIOLET, "Host checker", "", () -> page(new HostCheckerView(ctx, retour))));
         outils.addView(Ui.separateur(ctx));
         outils.addView(Ui.rangee(ctx, R.drawable.ic_donnees, Ui.BLEU, "Consommation des données",
                 "",
@@ -129,15 +129,15 @@ public class PlusView extends ScrollView {
         outils.addView(Ui.rangee(ctx, R.drawable.ic_vitesse, Ui.VERT, "Test de vitesse", "",
                 () -> page(new VitesseView(ctx, retour))));
         outils.addView(Ui.separateur(ctx));
-        outils.addView(Ui.rangee(ctx, R.drawable.ic_ping, Ui.ORANGE, "Testeur de ports",
+        outils.addView(Ui.rangee(ctx, R.drawable.ic_ports, Ui.ORANGE, "Testeur de ports",
                 "",
                 () -> page(new PortsView(ctx, retour))));
         outils.addView(Ui.separateur(ctx));
-        outils.addView(Ui.rangee(ctx, R.drawable.ic_configurations, Ui.VIOLET,
+        outils.addView(Ui.rangee(ctx, R.drawable.ic_apps, Ui.VIOLET,
                 "Tunnel par application", "",
                 () -> page(new TunnelAppsView(ctx, retour))));
         outils.addView(Ui.separateur(ctx));
-        outils.addView(Ui.rangee(ctx, R.drawable.ic_globe, Ui.ROSE, "Test de fuite DNS", "",
+        outils.addView(Ui.rangee(ctx, R.drawable.ic_fuite, Ui.ROSE, "Test de fuite DNS", "",
                 () -> page(new DnsView(ctx, retour))));
         outils.addView(Ui.separateur(ctx));
         String id;

@@ -44,6 +44,7 @@ public class AccueilView extends LinearLayout {
     private final TextView texteEtat;
     private final TextView texteMessage;
     private final TextView texteExpiration;
+    private boolean compact; // vrai quand un message de config est affiché : bas de l'écran réduit
     private boolean expireAffiche = false;
     private final GradientDrawable fondBouton = new GradientDrawable();
     private TextView valIp;
@@ -65,6 +66,8 @@ public class AccueilView extends LinearLayout {
     private double debitEnvoye = 0;
 
     private final Runnable ecouteur = this::rafraichir;
+    private TextView msgConfigVue;
+
     private final Runnable tic = new Runnable() {
         @Override
         public void run() {
@@ -81,6 +84,9 @@ public class AccueilView extends LinearLayout {
         setGravity(Gravity.CENTER_HORIZONTAL);
         setPadding(dp(16), dp(12), dp(16), dp(12));
 
+        final boolean aMessage = active != null && ((active.message != null
+                && !active.message.trim().isEmpty()) || active.expireLe > 0);
+        compact = aMessage;
         int cote = Math.max(dp(100), Math.min(dp(160),
                 Math.round(getResources().getDisplayMetrics().heightPixels * 0.19f)));
         int marge = Math.round(cote * 0.28f);
@@ -121,15 +127,17 @@ public class AccueilView extends LinearLayout {
         pExp.topMargin = dp(4);
         addView(texteExpiration, pExp);
 
-        View vide = new View(contexte);
-        addView(vide, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        if (!aMessage) {
+            View vide = new View(contexte);
+            addView(vide, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        }
 
         // ---- Bouton de configuration active ----
         carteConfig = new LinearLayout(contexte);
         carteConfig.setOrientation(HORIZONTAL);
         carteConfig.setGravity(Gravity.CENTER_VERTICAL);
-        carteConfig.setPadding(dp(16), dp(12), dp(14), dp(12));
+        carteConfig.setPadding(dp(16), compact ? dp(7) : dp(12), dp(14), compact ? dp(7) : dp(12));
         int cyan = contexte.getColor(R.color.cyan);
         GradientDrawable fondConfig = new GradientDrawable();
         fondConfig.setColor(contexte.getColor(R.color.carte));
@@ -194,11 +202,49 @@ public class AccueilView extends LinearLayout {
 
         LinearLayout.LayoutParams pCarte = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pCarte.bottomMargin = dp(10);
+        pCarte.bottomMargin = compact ? dp(6) : dp(10);
+        if (aMessage) pCarte.topMargin = dp(12);
         addView(carteConfig, pCarte);
 
         addView(creerTableau(contexte), new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // ---- Message de la configuration (HTML), toujours visible, même connecté ----
+        // Placé tout en bas, sous le tableau ; il occupe l'espace restant, défilement si long.
+        if (aMessage) {
+            final String msgCfg = active.message == null ? "" : active.message;
+            final String titreCfg = active.nom == null ? "" : active.nom;
+            TextView texteMsgConfig = new TextView(contexte);
+            texteMsgConfig.setTextSize(12f);
+            texteMsgConfig.setGravity(Gravity.CENTER);
+            texteMsgConfig.setTextColor(contexte.getColor(R.color.texte));
+            texteMsgConfig.setLinkTextColor(contexte.getColor(R.color.cyan));
+            texteMsgConfig.setPadding(dp(10), dp(8), dp(10), dp(8));
+            msgConfigVue = texteMsgConfig;
+            texteMsgConfig.setText(MessageHtml.composer(active.expireLe, active.test, msgCfg));
+            texteMsgConfig.setMovementMethod(
+                    android.text.method.LinkMovementMethod.getInstance());
+            GradientDrawable fondMsg = new GradientDrawable();
+            fondMsg.setColor(contexte.getColor(R.color.carte));
+            fondMsg.setCornerRadius(dp(14));
+            fondMsg.setStroke(dp(1), (contexte.getColor(R.color.cyan) & 0x00FFFFFF) | 0x33000000);
+            texteMsgConfig.setBackground(fondMsg);
+            android.widget.ScrollView defil = new android.widget.ScrollView(contexte);
+            defil.setFillViewport(true);
+            defil.setVerticalScrollBarEnabled(false);
+            LinearLayout centre = new LinearLayout(contexte);
+            centre.setOrientation(VERTICAL);
+            centre.setGravity(Gravity.CENTER_VERTICAL);
+            centre.addView(texteMsgConfig, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            defil.addView(centre, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams pMsgCfg = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+            pMsgCfg.topMargin = dp(10);
+            pMsgCfg.bottomMargin = dp(4);
+            addView(defil, pMsgCfg);
+        }
 
         bouton.setOnClickListener(v -> surClic());
         rafraichir();
@@ -251,6 +297,11 @@ public class AccueilView extends LinearLayout {
 
     private void rafraichir() {
         Context contexte = getContext();
+        if (msgConfigVue != null && active != null && active.expireLe > 0) {
+            // compte à rebours en direct (j h min s)
+            msgConfigVue.setText(MessageHtml.composer(active.expireLe, active.test,
+                    active.message == null ? "" : active.message));
+        }
         EtatVpn etat = SuiviVpn.etat();
         int couleur;
         switch (etat) {
@@ -409,18 +460,14 @@ public class AccueilView extends LinearLayout {
             return getContext().getString(R.string.valeur_non_disponible);
         }
         long n = Math.max(0, actuel - base);
-        if (n < 1024) {
-            return n + " o";
+        double mo = n / 1048576.0;
+        if (mo >= 1000) {
+            return String.format(Locale.FRANCE, "%.2f Go", mo / 1024.0);
         }
-        double v = n / 1024.0;
-        if (v < 1024) {
-            return String.format(Locale.FRANCE, "%.1f Ko", v);
+        if (mo >= 10) {
+            return String.format(Locale.FRANCE, "%.1f Mo", mo);
         }
-        v /= 1024.0;
-        if (v < 1024) {
-            return String.format(Locale.FRANCE, "%.1f Mo", v);
-        }
-        return String.format(Locale.FRANCE, "%.2f Go", v / 1024.0);
+        return String.format(Locale.FRANCE, "%.2f Mo", mo);
     }
 
     private String debit(double octetsParSeconde) {
@@ -522,17 +569,17 @@ public class AccueilView extends LinearLayout {
         LinearLayout cellule = new LinearLayout(contexte);
         cellule.setOrientation(VERTICAL);
         cellule.setGravity(Gravity.CENTER);
-        cellule.setPadding(dp(6), dp(10), dp(6), dp(10));
+        cellule.setPadding(dp(6), compact ? dp(3) : dp(10), dp(6), compact ? dp(3) : dp(10));
 
         TextView etiquette = new TextView(contexte);
         etiquette.setText(libelle);
-        etiquette.setTextSize(10f);
+        etiquette.setTextSize(compact ? 9f : 10f);
         etiquette.setTextColor(contexte.getColor(R.color.texte_discret));
         etiquette.setGravity(Gravity.CENTER);
         cellule.addView(etiquette);
 
         TextView valeur = new TextView(contexte);
-        valeur.setTextSize(14f);
+        valeur.setTextSize(compact ? 12f : 14f);
         valeur.setTextColor(couleur);
         valeur.setTypeface(valeur.getTypeface(), Typeface.BOLD);
         valeur.setGravity(Gravity.CENTER);
@@ -545,8 +592,21 @@ public class AccueilView extends LinearLayout {
         return valeur;
     }
 
+    private static String prefixeJours(com.yiwalo.tunnel.config.Configuration a) {
+        if (a == null || !a.achetee || a.expireLe <= 0) return "";
+        long reste = a.expireLe - System.currentTimeMillis();
+        if (reste <= 0) return "<b>⛔ Abonnement expiré</b><br><br>";
+        long j = reste / 86400000L;
+        long h = (reste % 86400000L) / 3600000L;
+        String t = j >= 2 ? j + " jours" : (j == 1 ? "1 jour " + h + " h"
+                : (h > 0 ? h + " h" : "moins d'une heure"));
+        return "<b>⏳ Il vous reste " + t + "</b><br><br>";
+    }
+
     private void majExpiration(Context contexte) {
-        if (active == null || active.expireLe <= 0) {
+        // La date d'expiration n'est plus affichée sous le bouton (le message de la config la remplace).
+        // L'expiration reste appliquée : la connexion est refusée/coupée quand elle est dépassée.
+        if (true || active == null || active.expireLe <= 0) {
             texteExpiration.setVisibility(View.GONE);
             return;
         }
@@ -624,7 +684,7 @@ public class AccueilView extends LinearLayout {
     private void cartesTransfert(LinearLayout tableau) {
         Context c = tableau.getContext();
         LinearLayout ligne = nouvelleLigne(tableau);
-        ligne.setPadding(dp(4), dp(12), dp(4), dp(12));
+        ligne.setPadding(dp(4), compact ? dp(5) : dp(12), dp(4), compact ? dp(5) : dp(12));
         TextView[] r = carteTransfert(ligne, "Reçu", c.getColor(R.color.cyan), 0);
         valRecu = r[0];
         valDebitRecu = r[1];
@@ -650,7 +710,7 @@ public class AccueilView extends LinearLayout {
 
         TextView t = new TextView(c);
         t.setText(titre);
-        t.setTextSize(13f);
+        t.setTextSize(compact ? 11f : 13f);
         t.setTextColor(couleur);
         t.setGravity(Gravity.CENTER);
         carte.addView(t);
@@ -658,16 +718,16 @@ public class AccueilView extends LinearLayout {
         LinearLayout rangee = new LinearLayout(c);
         rangee.setOrientation(HORIZONTAL);
         rangee.setGravity(Gravity.CENTER);
-        rangee.setPadding(0, dp(6), 0, dp(2));
+        rangee.setPadding(0, compact ? dp(2) : dp(6), 0, dp(1));
 
         Chevrons icone = new Chevrons(c, sens, 2, couleur, dp(2));
-        LinearLayout.LayoutParams pIcone = new LinearLayout.LayoutParams(dp(18), dp(18));
+        LinearLayout.LayoutParams pIcone = new LinearLayout.LayoutParams(compact ? dp(14) : dp(18), compact ? dp(14) : dp(18));
         pIcone.rightMargin = dp(8);
         rangee.addView(icone, pIcone);
 
         TextView valeur = new TextView(c);
         valeur.setText("-- Mo");
-        valeur.setTextSize(16f);
+        valeur.setTextSize(compact ? 13f : 16f);
         valeur.setTypeface(valeur.getTypeface(), Typeface.BOLD);
         valeur.setTextColor(c.getColor(R.color.texte));
         valeur.setGravity(Gravity.CENTER);
@@ -677,7 +737,7 @@ public class AccueilView extends LinearLayout {
 
         TextView debit = new TextView(c);
         debit.setText("-- Ko/s");
-        debit.setTextSize(11f);
+        debit.setTextSize(compact ? 9f : 11f);
         debit.setTextColor(c.getColor(R.color.texte_discret));
         debit.setGravity(Gravity.CENTER);
         carte.addView(debit);

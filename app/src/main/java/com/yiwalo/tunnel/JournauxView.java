@@ -88,7 +88,7 @@ public class JournauxView extends LinearLayout {
         texte.setTypeface(Typeface.MONOSPACE);
         texte.setTextSize(11f);
         texte.setTextColor(contexte.getColor(R.color.texte));
-        texte.setTextIsSelectable(true);
+        texte.setTextIsSelectable(false);
         texte.setPadding(dp(16), dp(8), dp(16), dp(16));
         defilement.addView(texte, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -182,9 +182,13 @@ public class JournauxView extends LinearLayout {
         enteteAppareil(sb, format);
 
         for (Journal.Ligne l : lignes.subList(Math.max(0, lignes.size() - 250), lignes.size())) {
-            String message = nettoyer(String.valueOf(l.message));
-            boolean timeout = l.niveau != Journal.Niveau.INFO && estEchecTunnel(message);
-            if (timeout) message = "Ping timeout";
+            String brut = String.valueOf(l.message);
+            if (brut.startsWith(Journal.MARQUE_HTML)) {
+                ajouterBanniere(sb, brut.substring(Journal.MARQUE_HTML.length()));
+                continue;
+            }
+            String message = nettoyer(brut);
+            boolean timeout = message.startsWith("Ping timeout");
             final String original = message;
             message = T.t(message);
             String heure = "[" + format.format(new Date(l.heure)) + "]";
@@ -234,6 +238,71 @@ public class JournauxView extends LinearLayout {
 
 
 
+
+    /** Message du serveur (bannière SSH) : mis en forme comme dans SSH Custom (couleurs, gras, centré). */
+    private void ajouterBanniere(SpannableStringBuilder sb, String html) {
+        String h = html.replace("\r", "");
+        boolean balises = h.matches("(?is).*<\\s*/?\\s*[a-z][a-z0-9]*[^>]*>.*");
+        boolean sauts = h.matches("(?is).*<\\s*(br|p|div|h[1-6]|li)\\b.*");
+        if (!balises) {
+            h = android.text.TextUtils.htmlEncode(h).replace("\n", "<br>");
+        } else if (!sauts) {
+            h = h.replace("\n", "<br>");
+        }
+        SpannableStringBuilder brutBloc = new SpannableStringBuilder(
+                android.text.Html.fromHtml(h, android.text.Html.FROM_HTML_MODE_LEGACY));
+        SpannableStringBuilder bloc = normaliserBanniere(brutBloc);
+        while (bloc.length() > 0 && Character.isWhitespace(bloc.charAt(bloc.length() - 1))) {
+            bloc.delete(bloc.length() - 1, bloc.length());
+        }
+        if (bloc.length() == 0) {
+            return;
+        }
+        sb.append("\n");
+        int debut = sb.length();
+        sb.append(bloc).append("\n");
+        int fin = sb.length();
+        sb.setSpan(new android.text.style.AlignmentSpan.Standard(
+                android.text.Layout.Alignment.ALIGN_CENTER), debut, fin, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.setSpan(new android.text.style.RelativeSizeSpan(1.3f), debut, fin,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.setSpan(new StyleSpan(Typeface.BOLD), debut, fin, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.append("\n");
+    }
+
+    private static boolean estEspaceBanniere(char c) {
+        return Character.isWhitespace(c) || Character.isSpaceChar(c)
+                || c == '\u200B' || c == '\u200C' || c == '\u200D' || c == '\u2060'
+                || c == '\uFEFF' || c == '\u3164' || c == '\u2800';
+    }
+
+    /** Retire les espaces de mise en page du serveur : chaque ligne est ensuite recentrée proprement. */
+    private static SpannableStringBuilder normaliserBanniere(SpannableStringBuilder source) {
+        String t = source.toString();
+        SpannableStringBuilder net = new SpannableStringBuilder();
+        int pos = 0;
+        while (true) {
+            int nl = t.indexOf('\n', pos);
+            int fin = nl < 0 ? t.length() : nl;
+            int a = pos;
+            int b = fin;
+            while (a < b && estEspaceBanniere(t.charAt(a))) {
+                a++;
+            }
+            while (b > a && estEspaceBanniere(t.charAt(b - 1))) {
+                b--;
+            }
+            net.append(source.subSequence(a, b)).append("\n");
+            if (nl < 0) {
+                break;
+            }
+            pos = nl + 1;
+        }
+        for (Object o : net.getSpans(0, net.length(), android.text.style.ParagraphStyle.class)) {
+            net.removeSpan(o);
+        }
+        return net;
+    }
 
     private static String nettoyer(String m) {
         m = DATE_PAT.matcher(m).replaceAll("");

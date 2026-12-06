@@ -18,6 +18,10 @@ public final class Configuration {
     public String slowNs = "", slowCle = "", slowResolveur = "", sshUser = "", sshMdp = "";
     public boolean certNonVerifie;
     public String pinCert = "";
+    public boolean achetee;
+    /** Fichier de test : un seul essai par appareil, d'une durée fixe à partir de la première utilisation. */
+    public boolean test;
+    public long testDureeMs = 0;
 
     public Configuration(String id, String nom, TypeConnexion type,
                          String serveur, int port, String lienOriginal) {
@@ -58,6 +62,9 @@ public final class Configuration {
         o.put("ssh_p", sshMdp);
         o.put("insec", certNonVerifie);
         o.put("pin", pinCert);
+        o.put("buy", achetee);
+        o.put("tst", test);
+        o.put("tdur", testDureeMs);
         return o;
     }
 
@@ -84,6 +91,9 @@ public final class Configuration {
         c.sshMdp = o.optString("ssh_p", "");
         c.certNonVerifie = o.optBoolean("insec", false);
         c.pinCert = o.optString("pin", "");
+        c.achetee = o.optBoolean("buy", false);
+        c.test = o.optBoolean("tst", false);
+        c.testDureeMs = o.optLong("tdur", 0);
         return c;
     }
 }

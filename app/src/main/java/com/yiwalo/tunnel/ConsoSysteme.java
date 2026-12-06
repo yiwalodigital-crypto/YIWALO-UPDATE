@@ -23,6 +23,7 @@ final class ConsoSysteme {
 
     private static long cleJour = -1;
     private static int cleMode = -1;
+    private static int cleCycle = -1;
     private static long[][] ancien;
 
     private ConsoSysteme() { }
@@ -63,9 +64,32 @@ final class ConsoSysteme {
         return minuit(decalage);
     }
 
-    private static long debutMois() {
+    /** Jour du mois où commence le cycle de données (1 par défaut), comme dans les paramètres. */
+    static int jourCycle(Context c) {
+        int j = c.getSharedPreferences("yiwalo_reglages", Context.MODE_PRIVATE)
+                .getInt("conso_cycle", 1);
+        return Math.max(1, Math.min(31, j));
+    }
+
+    /** Début du cycle en cours : dernier « jour de cycle » passé (minuit). */
+    private static long debutMois(int jour) {
         Calendar cal = Calendar.getInstance();
-        return minuit(cal.get(Calendar.DAY_OF_MONTH) - 1);
+        cal.set(Calendar.HOUR_OF_DAY, 0);
+        cal.set(Calendar.MINUTE, 0);
+        cal.set(Calendar.SECOND, 0);
+        cal.set(Calendar.MILLISECOND, 0);
+        int aujourdhui = cal.get(Calendar.DAY_OF_MONTH);
+        int maxCeMois = cal.getActualMaximum(Calendar.DAY_OF_MONTH);
+        cal.set(Calendar.DAY_OF_MONTH, 1);
+        if (aujourdhui < Math.min(jour, maxCeMois)) cal.add(Calendar.MONTH, -1);
+        cal.set(Calendar.DAY_OF_MONTH, Math.min(jour, cal.getActualMaximum(Calendar.DAY_OF_MONTH)));
+        return cal.getTimeInMillis();
+    }
+
+    /** Identifiant du cycle en cours (date de son début), pour ne déclencher les alertes qu'une fois. */
+    static String idCycle(Context c) {
+        return new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+                .format(new java.util.Date(debutMois(jourCycle(c))));
     }
 
     @SuppressWarnings("deprecation")
@@ -87,7 +111,8 @@ final class ConsoSysteme {
         } catch (SecurityException e) {
             throw e;
         } catch (Exception e) {
-            return new long[]{0, 0};
+            // pas de faux zéro : l'erreur remonte et l'écran affiche « -- »
+            throw new IllegalStateException("Statistiques réseau indisponibles", e);
         }
     }
 
@@ -121,14 +146,16 @@ final class ConsoSysteme {
      */
     static synchronized long[][] releve(Context c, int mode) {
         long m0 = minuit(0);
-        if (ancien == null || cleJour != m0 || cleMode != mode) {
+        int cycle = jourCycle(c);
+        if (ancien == null || cleJour != m0 || cleMode != mode || cleCycle != cycle) {
             ancien = new long[][]{
                     octets(c, minuit(1), m0, mode),
                     octets(c, debutSemaine(), m0, mode),
-                    octets(c, debutMois(), m0, mode),
+                    octets(c, debutMois(cycle), m0, mode),
                     octets(c, minuit(29), m0, mode)};
             cleJour = m0;
             cleMode = mode;
+            cleCycle = cycle;
         }
         long[] auj = octets(c, m0, System.currentTimeMillis() + 60000L, mode);
         return new long[][]{auj, ancien[0], somme(ancien[1], auj), somme(ancien[2], auj),

@@ -81,6 +81,29 @@ public class ConfigStore {
         }
     }
 
+    /** Supprime les configs d'abonnement expirées (jamais pendant une connexion). */
+    public synchronized int purgerExpirees() {
+        String etatVpn = com.yiwalo.tunnel.SuiviVpn.etat().name();
+        if (!"DECONNECTE".equals(etatVpn) && !"ERREUR".equals(etatVpn)) return 0;
+        long maintenant = System.currentTimeMillis();
+        List<Configuration> restantes = new ArrayList<>();
+        int n = 0;
+        for (Configuration c : lister()) {
+            if (c.achetee && c.expireLe > 0 && maintenant > c.expireLe) n++;
+            else restantes.add(c);
+        }
+        if (n == 0) return 0;
+        enregistrer(restantes);
+        String act = prefs.getString(CLE_ACTIVE, "");
+        boolean present = false;
+        for (Configuration c : restantes) if (c.id.equals(act)) present = true;
+        if (!present) {
+            prefs.edit().remove(CLE_ACTIVE).apply();
+            if (!restantes.isEmpty()) selectionner(restantes.get(0).id);
+        }
+        return n;
+    }
+
     public synchronized void selectionner(String id) {
         { String etatVpn = com.yiwalo.tunnel.SuiviVpn.etat().name();
           if (!"DECONNECTE".equals(etatVpn) && !"ERREUR".equals(etatVpn)) return; }

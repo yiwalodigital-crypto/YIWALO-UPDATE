@@ -172,10 +172,22 @@ public final class PartageDialogue {
         });
         racine.addView(date);
 
+        final CheckBox test = option(ctx, "Fichier de test (un seul essai par appareil)", false);
+        racine.addView(test);
+        final EditText dureeTest = champ(ctx, "Durée de l'essai en minutes (ex. 60)", 1);
+        dureeTest.setInputType(InputType.TYPE_CLASS_NUMBER);
+        dureeTest.setText("60");
+        dureeTest.setVisibility(View.GONE);
+        racine.addView(dureeTest);
+        test.setOnCheckedChangeListener((b, actif) -> {
+            dureeTest.setVisibility(actif ? View.VISIBLE : View.GONE);
+            date.setVisibility(actif ? View.GONE : View.VISIBLE);
+        });
+
         final EditText appareils = champ(ctx, "ID(s) appareil (facultatif, séparés par une virgule)", 1);
         racine.addView(appareils);
 
-        final EditText message = champ(ctx, "Message pour les utilisateurs (facultatif)", 4);
+        final EditText message = champ(ctx, "Message pour les utilisateurs (facultatif, HTML accepté)", 4);
         racine.addView(message);
 
         final boolean[] gros = {false};
@@ -186,9 +198,27 @@ public final class PartageDialogue {
             }
             PartageConfig.Options o = new PartageConfig.Options();
             o.lourd = gros[0];
-            o.expire = expire[0];
+            o.expire = test.isChecked() ? 0 : expire[0];
+            if (test.isChecked()) {
+                long minutes;
+                try {
+                    minutes = Long.parseLong(dureeTest.getText().toString().trim());
+                } catch (NumberFormatException e) {
+                    minutes = 0;
+                }
+                if (minutes < 1 || minutes > 10080) {
+                    T.toast(ctx, "Durée d'essai invalide (1 à 10080 minutes)",
+                            Toast.LENGTH_SHORT).show();
+                    return null;
+                }
+                o.test = true;
+                o.testDuree = minutes * 60000L;
+            }
             o.nom = nomFichier.getText().toString().trim();
             o.message = message.getText().toString().trim();
+            if (o.test && o.message.isEmpty()) {
+                o.message = "Fichier d'essai : valable une seule fois sur cet appareil.";
+            }
             o.verrouille = true;
             o.mobile = mobile.isChecked();
             o.root = root.isChecked();
@@ -218,7 +248,7 @@ public final class PartageDialogue {
         });
         racine.addView(btnCopier);
 
-        TextView btnFichier = bouton(ctx, "Créer un fichier .YL", false);
+        TextView btnFichier = bouton(ctx, "Créer un fichier .YLT", false);
         btnFichier.setOnClickListener(v -> {
             gros[0] = true;
             final String code = fab.creer();
@@ -228,7 +258,7 @@ public final class PartageDialogue {
                     .replaceAll("[^A-Za-z0-9_-]", "_");
             if (base.isEmpty()) base = "config";
             dlg[0].dismiss();
-            SelecteurFichier.creer(ctx, base + ".YL", uri -> {
+            SelecteurFichier.creer(ctx, base + ".YLT", uri -> {
                 try (java.io.OutputStream out =
                              ctx.getContentResolver().openOutputStream(uri)) {
                     out.write(code.getBytes("UTF-8"));

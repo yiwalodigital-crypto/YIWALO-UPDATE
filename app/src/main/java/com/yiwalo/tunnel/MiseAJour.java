@@ -80,6 +80,7 @@ final class MiseAJour {
      */
     static void verifier(final Activity act) {
         try {
+            TelechargementMaj.nettoyerSiInstallee(act, versionLocale(act));
             JSONObject connu = lireCache(act);
             if (connu != null && connu.getLong("versionCode") > versionLocale(act)) {
                 afficher(act, connu);
@@ -153,17 +154,47 @@ final class MiseAJour {
         final String notes = j.optString("changelog", "").trim();
         final boolean force = j.optBoolean("force", false);
 
+        // un téléchargement est déjà en cours (lancé plus tôt) : on affiche directement sa progression
+        if (TelechargementMaj.enCours()) {
+            FenetreMaj.afficher(act, nom, force);
+            return;
+        }
+
+        final long vc = j.optLong("versionCode", 0);
+        final boolean prete = TelechargementMaj.estPrete(act, vc);
+
         StringBuilder m = new StringBuilder();
-        m.append("Une nouvelle version (v").append(nom).append(") est disponible.");
+        if (prete) {
+            m.append("La version (v").append(nom)
+                    .append(") est déjà téléchargée et prête à être installée.");
+        } else {
+            m.append("Une nouvelle version (v").append(nom).append(") est disponible.");
+        }
         if (!notes.isEmpty()) m.append("\n\nChangements :\n\uD83D\uDD25 Nouveautés :\n").append(notes);
-        m.append("\n\nVoulez-vous la télécharger et l'installer maintenant ?");
+        if (prete) {
+            m.append("\n\nVoulez-vous l'installer maintenant ?");
+        } else {
+            long deja = TelechargementMaj.octetsPartiels(act, j.optString("apkUrl", ""),
+                    j.optString("sha256", ""), vc);
+            if (deja > 0) {
+                m.append("\n\nTéléchargement déjà commencé (").append(ConsommationView.taille(deja))
+                        .append(") : il reprendra là où il s'est arrêté.");
+            }
+            m.append("\n\nVoulez-vous la télécharger et l'installer maintenant ?");
+        }
 
         AlertDialog.Builder b = new AlertDialog.Builder(act,
                 android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle(T.t("Mise à jour disponible"))
+                .setTitle(T.t(prete ? "Mise à jour prête" : "Mise à jour disponible"))
                 .setMessage(T.t(m.toString()))
                 .setCancelable(!force)
-                .setPositiveButton(T.t("METTRE À JOUR"), (d, w) -> telecharger(act, j));
+                .setPositiveButton(T.t(prete ? "INSTALLER" : "METTRE À JOUR"), (d, w) -> {
+                    if (prete) {
+                        if (peutInstaller(act)) installer(act);
+                    } else {
+                        telecharger(act, j);
+                    }
+                });
         if (!force) {
             b.setNegativeButton(T.t("PLUS TARD"), null);
         }
@@ -172,135 +203,66 @@ final class MiseAJour {
     }
 
     // ------------------------------------------------------------------
-    // Téléchargement et installation
+    // Téléchargement (en arrière-plan, avec reprise) et installation
     // ------------------------------------------------------------------
 
-    private static void telecharger(final Activity act, final JSONObject j) {
-        // Android demande une autorisation « installer des applis inconnues » une seule fois.
+    /** Android demande une autorisation « installer des applis inconnues » une seule fois. */
+    private static boolean peutInstaller(Activity act) {
         if (android.os.Build.VERSION.SDK_INT >= 26
                 && !act.getPackageManager().canRequestPackageInstalls()) {
             T.toast(act, "Autorise l'installation depuis YIWALO TUNNEL, puis reviens ici",
                     Toast.LENGTH_LONG).show();
             act.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:" + act.getPackageName())));
-            return;
+            return false;
         }
+        return true;
+    }
+
+    private static void telecharger(final Activity act, final JSONObject j) {
+        if (!peutInstaller(act)) return;
 
         final String url = j.optString("apkUrl", "");
         final String sha = j.optString("sha256", "").trim().toLowerCase(Locale.ROOT);
+        final long vc = j.optLong("versionCode", 0);
+        final String nom = j.optString("versionName", "");
+        final boolean force = j.optBoolean("force", false);
         if (!url.startsWith("https://")) {
             T.toast(act, "Lien de mise à jour invalide", Toast.LENGTH_LONG).show();
             return;
         }
+        if (android.os.Build.VERSION.SDK_INT >= 33
+                && act.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            act.requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 4100);
+        }
 
-        final boolean[] annule = {false};
-        final AlertDialog dlg = new AlertDialog.Builder(act,
-                android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle(T.t("Téléchargement…"))
-                .setMessage(T.t("Connexion au serveur…"))
-                .setCancelable(false)
-                .setNegativeButton(T.t("ANNULER"), (d, w) -> annule[0] = true)
-                .create();
-        dlg.show();
-
-        new Thread(() -> {
-            String erreur = null;
-            try {
-                File dossier = new File(act.getCacheDir(), "partage");
-                if (!dossier.exists()) dossier.mkdirs();
-                // même emplacement que le partage d'APK : déjà exposé par ApkProvider
-                File out = new File(dossier, PartageApk.NOM);
-                out.delete();
-
-                long deja = 0;
-                long total = -1;
-                int sansProgres = 0;
-                boolean fini = false;
-                IOException derniere = null;
-                // Reprise automatique : si le tunnel coupe, on repart de l'octet déjà reçu.
-                while (!annule[0]) {
-                    long avant = deja;
-                    try {
-                        Reponse r = ouvrir(url, 0, deja);
-                        if (r.debut != deja) deja = 0; // le serveur a ignoré la reprise
-                        if (r.longueur > 0) total = r.longueur;
-                        try (InputStream in = r.corps;
-                             OutputStream os = new FileOutputStream(out, deja > 0)) {
-                            byte[] buf = new byte[65536];
-                            int n, dernier = -1;
-                            while (!annule[0] && (n = in.read(buf)) > 0) {
-                                os.write(buf, 0, n);
-                                deja += n;
-                                if (total > 0) {
-                                    final int pc = (int) (deja * 100 / total);
-                                    if (pc != dernier) {
-                                        dernier = pc;
-                                        final String m = pc + " %  (" + (deja / 1048576L) + " / "
-                                                + (total / 1048576L) + " Mo)";
-                                        act.runOnUiThread(() -> dlg.setMessage(T.t(m)));
-                                    }
-                                }
-                            }
-                        } finally {
-                            r.fermer();
-                        }
-                        if (annule[0]) break;
-                        if (total <= 0 || deja >= total) {
-                            fini = true;
-                            break;
-                        }
-                        derniere = new IOException("flux interrompu à " + deja + "/" + total);
-                    } catch (IOException e) {
-                        derniere = e;
-                    }
-                    sansProgres = deja > avant ? 0 : sansProgres + 1;
-                    if (sansProgres >= 6) throw derniere;
-                    act.runOnUiThread(() -> dlg.setMessage(T.t("Connexion instable, reprise…")));
-                    Thread.sleep(2000);
-                }
-                if (annule[0]) {
-                    out.delete();
-                    erreur = "";
-                } else if (!fini || out.length() < 100 * 1024) {
-                    out.delete();
-                    erreur = "Fichier reçu invalide";
-                } else if (!sha.isEmpty()) {
-                    MessageDigest md = MessageDigest.getInstance("SHA-256");
-                    try (InputStream in = new java.io.FileInputStream(out)) {
-                        byte[] buf = new byte[65536];
-                        int n;
-                        while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
-                    }
-                    StringBuilder hex = new StringBuilder();
-                    for (byte x : md.digest()) hex.append(String.format("%02x", x));
-                    if (!hex.toString().equals(sha)) {
-                        out.delete();
-                        erreur = "Fichier corrompu, réessaie plus tard";
-                    }
-                }
-            } catch (java.net.UnknownHostException | java.net.ConnectException
-                     | java.net.SocketTimeoutException e) {
-                erreur = "Pas d'accès à Internet : connecte le VPN puis réessaie";
-            } catch (Exception e) {
-                String d = e.getMessage() == null ? "" : ": " + e.getMessage();
-                if (d.length() > 80) d = d.substring(0, 80);
-                erreur = "Échec du téléchargement (" + e.getClass().getSimpleName() + d + ")";
-            }
-            final String err = erreur;
-            act.runOnUiThread(() -> {
-                dlg.dismiss();
-                if (err == null) {
-                    installer(act);
-                } else if (!err.isEmpty()) {
-                    T.toast(act, err, Toast.LENGTH_LONG).show();
-                }
-            });
-        }).start();
+        // l'état passe à « en cours » tout de suite : la fenêtre ne se ferme pas par erreur
+        TelechargementMaj.preparer(nom, TelechargementMaj.octetsPartiels(act, url, sha, vc));
+        Intent i = new Intent(act, MiseAJourService.class)
+                .putExtra("url", url).putExtra("sha", sha)
+                .putExtra("vc", vc).putExtra("nom", nom);
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 26) act.startForegroundService(i);
+            else act.startService(i);
+        } catch (RuntimeException e) {
+            TelechargementMaj.etat = TelechargementMaj.INACTIF;
+            T.toast(act, "Impossible de lancer le téléchargement", Toast.LENGTH_LONG).show();
+            return;
+        }
+        FenetreMaj.afficher(act, nom, force);
     }
 
-    private static void installer(Activity act) {
+    static void installer(Activity act) {
         try {
-            Uri u = Uri.parse("content://" + PartageApk.AUTORITE + "/" + PartageApk.NOM);
+            android.app.NotificationManager nm = (android.app.NotificationManager)
+                    act.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(MiseAJourService.ID_FIN);
+            if (!TelechargementMaj.finale(act).exists()) {
+                T.toast(act, "Fichier introuvable : relance la mise à jour", Toast.LENGTH_LONG).show();
+                return;
+            }
+            Uri u = Uri.parse("content://" + PartageApk.AUTORITE + "/" + TelechargementMaj.NOM_FINAL);
             Intent i = new Intent(Intent.ACTION_VIEW);
             i.setDataAndType(u, "application/vnd.android.package-archive");
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -314,10 +276,11 @@ final class MiseAJour {
     // Petit client HTTPS : réseau direct, ou tunnel via l'entrée SOCKS du moteur
     // ------------------------------------------------------------------
 
-    private static final class Reponse {
+    static final class Reponse {
         InputStream corps;
         long longueur = -1; // taille totale du fichier
         long debut = 0;     // position réellement servie (0 si la reprise est ignorée)
+        boolean partiel = false; // le serveur a répondu 206 (plage acceptée)
         Closeable ferme;
 
         void fermer() {
@@ -349,7 +312,24 @@ final class MiseAJour {
         }
     }
 
-    private static Reponse ouvrir(String adresse, int redirections, long debut) throws IOException {
+    static Reponse ouvrir(String adresse, int redirections, long debut) throws IOException {
+        return ouvrir(adresse, redirections, debut, -1);
+    }
+
+    /** « bytes 0-0/33200000 » -> 33200000 (taille totale), ou -1 si inconnue. */
+    private static long totalContentRange(String h) {
+        if (h == null) return -1;
+        int i = h.lastIndexOf('/');
+        if (i < 0) return -1;
+        try {
+            return Long.parseLong(h.substring(i + 1).trim());
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /** Ouvre l'adresse ; avec debut/fin demande la plage d'octets debut..fin (fin comprise). */
+    static Reponse ouvrir(String adresse, int redirections, long debut, long fin) throws IOException {
         if (redirections > 5) throw new IOException("trop de redirections");
         final URL u = new URL(adresse);
         if (!"https".equals(u.getProtocol())) throw new IOException("lien non HTTPS");
@@ -357,7 +337,9 @@ final class MiseAJour {
             final HttpURLConnection c = (HttpURLConnection) u.openConnection();
             c.setConnectTimeout(8000);
             c.setReadTimeout(30000);
-            if (debut > 0) c.setRequestProperty("Range", "bytes=" + debut + "-");
+            if (debut > 0 || fin >= 0) {
+                c.setRequestProperty("Range", "bytes=" + debut + "-" + (fin >= 0 ? String.valueOf(fin) : ""));
+            }
             int code = c.getResponseCode();
             if (code != 200 && code != 206) {
                 c.disconnect();
@@ -366,8 +348,10 @@ final class MiseAJour {
             Reponse r = new Reponse();
             r.corps = c.getInputStream();
             long cl = c.getContentLengthLong();
+            r.partiel = code == 206;
             r.debut = code == 206 ? debut : 0;
-            r.longueur = cl > 0 ? r.debut + cl : -1;
+            long totalCr = totalContentRange(c.getHeaderField("Content-Range"));
+            r.longueur = totalCr > 0 ? totalCr : (cl > 0 ? r.debut + cl : -1);
             r.ferme = c::disconnect;
             return r;
         }
@@ -389,7 +373,8 @@ final class MiseAJour {
             String chemin = u.getFile().isEmpty() ? "/" : u.getFile();
             String req = "GET " + chemin + " HTTP/1.1\r\nHost: " + hote
                     + "\r\nUser-Agent: YiwaloTunnel\r\nAccept-Encoding: identity\r\n"
-                    + (debut > 0 ? "Range: bytes=" + debut + "-\r\n" : "")
+                    + (debut > 0 || fin >= 0
+                    ? "Range: bytes=" + debut + "-" + (fin >= 0 ? String.valueOf(fin) : "") + "\r\n" : "")
                     + "Connection: close\r\n\r\n";
             OutputStream os = ssl.getOutputStream();
             os.write(req.getBytes(StandardCharsets.US_ASCII));
@@ -413,11 +398,12 @@ final class MiseAJour {
                 } catch (IOException ignore) {
                     // fermeture avant redirection
                 }
-                return ouvrir(new URL(u, h.get("location")).toString(), redirections + 1, debut);
+                return ouvrir(new URL(u, h.get("location")).toString(), redirections + 1, debut, fin);
             }
             if (code != 200 && code != 206) throw new IOException("HTTP " + code);
             Reponse r = new Reponse();
             r.ferme = s;
+            r.partiel = code == 206;
             r.debut = code == 206 ? debut : 0;
             if ("chunked".equalsIgnoreCase(h.get("transfer-encoding"))) {
                 r.corps = new Morceaux(in);
@@ -432,6 +418,8 @@ final class MiseAJour {
                     }
                 }
             }
+            long totalCr = totalContentRange(h.get("content-range"));
+            if (totalCr > 0) r.longueur = totalCr;
             return r;
         } catch (IOException | RuntimeException e) {
             try {

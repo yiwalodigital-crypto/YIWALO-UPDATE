@@ -73,8 +73,9 @@ public final class T {
         p("Copier", "Copy");
         p("Rapport", "Report");
         p("Effacer", "Clear");
-        p("Créer un fichier .YL", "Create a .YL file");
+        p("Créer un fichier .YLT", "Create a .YLT file");
         p("Message pour les utilisateurs (facultatif)", "Message for users (optional)");
+        p("Message pour les utilisateurs (facultatif, HTML accepté)", "Message for users (optional, HTML allowed)");
         p("ID(s) appareil (facultatif, séparés par une virgule)", "Device ID(s) (optional, comma-separated)");
         p("ADRESSES À RECHERCHER", "ADDRESSES TO SEARCH");
         p("ARRÊTÉ", "STOPPED");

@@ -33,9 +33,18 @@ public final class Importation {
         }
         try {
             Configuration c = PartageConfig.importer(texte, mdp == null ? "" : mdp);
+            String essai = PartageConfig.appliquerEssai(ctx, c);
+            if (essai != null) {
+                MessageHtml.afficher(ctx, c.nom, essai, c.message, R.string.cfg_ok, c.expireLe, true);
+                return;
+            }
             if (store.ajouter(c)) {
                 store.selectionner(c.id);
                 T.toast(ctx, "Configuration importée", Toast.LENGTH_LONG).show();
+                if ((c.message != null && !c.message.trim().isEmpty()) || c.expireLe > 0) {
+                    MessageHtml.afficher(ctx, c.nom, "Configuration importée", c.message,
+                            R.string.cfg_ok, c.expireLe, c.test);
+                }
                 apres.run();
             } else {
                 T.toast(ctx, "Cette configuration existe déjà", Toast.LENGTH_LONG).show();

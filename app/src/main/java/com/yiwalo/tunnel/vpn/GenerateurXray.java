@@ -121,7 +121,7 @@ public final class GenerateurXray {
         JSONObject racine = new JSONObject()
                 .put("log", new JSONObject().put("loglevel", "warning").put("access", "none"))
                 .put("policy", politique().put("levels", new JSONObject().put("0", new JSONObject()
-                .put("handshake", 30).put("connIdle", 300)
+                .put("handshake", 30).put("connIdle", 1800)
                 .put("uplinkOnly", 5).put("downlinkOnly", 30).put("bufferSize", 512))))
         .put("routing", new JSONObject().put("domainStrategy", "AsIs").put("rules", new JSONArray()
                 .put(new JSONObject().put("type", "field").put("network", "udp")
@@ -162,15 +162,22 @@ public final class GenerateurXray {
         JSONObject racine = new JSONObject()
                 .put("log", new JSONObject().put("loglevel", "warning").put("access", "none"))
                 .put("policy", politique().put("levels", new JSONObject().put("0", new JSONObject()
-                .put("handshake", 30).put("connIdle", 300)
+                .put("handshake", 30).put("connIdle", 1800)
                 .put("uplinkOnly", 5).put("downlinkOnly", 30).put("bufferSize", 512))))
+        .put("dns", new JSONObject()
+                .put("servers", new JSONArray().put("tcp://1.1.1.1").put("tcp://8.8.8.8"))
+                .put("queryStrategy", "UseIPv4"))
         .put("routing", new JSONObject().put("domainStrategy", "AsIs").put("rules", new JSONArray()
+                .put(new JSONObject().put("type", "field")
+                    .put("inboundTag", new JSONArray().put("tun-in"))
+                    .put("network", "udp").put("port", "53").put("outboundTag", "dns-out"))
                 .put(new JSONObject().put("type", "field").put("network", "udp")
                     .put("port", "443").put("outboundTag", "block"))))
         .put("inbounds", inbounds(tun, socks))
                 .put("outbounds", new JSONArray().put(sortie.proxy)
                         .put(new JSONObject().put("tag", "direct").put("protocol", "freedom"))
-                .put(new JSONObject().put("tag", "block").put("protocol", "blackhole")));
+                .put(new JSONObject().put("tag", "block").put("protocol", "blackhole"))
+                .put(new JSONObject().put("tag", "dns-out").put("protocol", "dns")));
         // HOSTS-RETIRE : Xray resout le nom lui-meme (l'application est exclue du VPN)
         return new Resultat(avecStats(racine).toString(), portTest, utilisateurTest, motDePasseTest);
     }
@@ -186,7 +193,7 @@ public final class GenerateurXray {
 
     /**
      * Reglage reseau essaye automatiquement quand le serveur ne repond pas :
-     * 0 = defaut (mux) | 1 = sans mux + empreinte firefox | 2 = sans mux + empreinte android
+     * 0 = defaut (mux) | 1 = sans mux + empreinte firefox | 2 = sans mux + empreinte android, sans épinglage
      * | 3 = sans mux + options TCP minimales.
      */
     public static volatile int variante = 0;
@@ -253,11 +260,10 @@ public final class GenerateurXray {
         return a;
     }
 
-    /** Mux desactive : un flux partage ralentit les gros transferts (mettre true pour le reactiver). */
-    private static final boolean MUX_ON = false;
+    /** Mux : option « Connexion stable » des réglages (désactivé par défaut : plus rapide sur gros transferts). */
 
     private static void appliquerMux(JSONObject proxy) throws JSONException {
-        if (!MUX_ON || !muxActif || variante != 0) {
+        if (!muxActif || variante != 0) {
             return;
         }
         String proto = proxy.optString("protocol", "");
@@ -286,7 +292,7 @@ public final class GenerateurXray {
         }
         proxy.put("mux", new JSONObject()
                 .put("enabled", true)
-                .put("concurrency", 8)
+                .put("concurrency", 64)
                 .put("xudpConcurrency", 16)
                 .put("xudpProxyUDP443", "reject"));
     }
@@ -351,14 +357,14 @@ public final class GenerateurXray {
             p.put("security", "tls");
         }
         JSONObject serveur = new JSONObject()
-                .put("address", adresse)
-                .put("port", c.port)
+                .put("address", relaisAdresse(c, adresse))
+                .put("port", relaisPort(c, c.port))
                 .put("password", l.info);
         JSONObject proxy = new JSONObject()
                 .put("tag", "proxy")
                 .put("protocol", "trojan")
                 .put("settings", new JSONObject().put("servers", new JSONArray().put(serveur)))
-                .put("streamSettings", flux(p, c.serveur));
+                .put("streamSettings", flux(relaisActif(c) ? sansTls(p) : p, c.serveur));
         return new Sortie(proxy, false);
     }
 
@@ -595,6 +601,7 @@ public final class GenerateurXray {
                 }
             String epingle = valeur(p, "pin", "").replace(":", "").trim().toLowerCase(Locale.ROOT);
             if (epingle.matches("[0-9a-f]{64}")) {
+                // variante 2 : essai sans l'ancienne empreinte (certificat renouvelé ou autre serveur)
                 tls.put("pinnedPeerCertSha256", epingle);
             }
                 // allowInsecure supprime : refuse par le moteur Xray actuel
@@ -618,7 +625,7 @@ public final class GenerateurXray {
         if (variante != 3) {
             sockopt.put("tcpKeepAliveIdle", 25)
                     .put("tcpKeepAliveInterval", 25)
-                    .put("tcpUserTimeout", 60000);
+                    .put("tcpUserTimeout", 180000);
         }
         flux.put("sockopt", sockopt);
         return flux;
@@ -627,6 +634,128 @@ public final class GenerateurXray {
     // ------------------------------------------------------------------
     // Outils
     // ------------------------------------------------------------------
+
+    /** Renvoie "VALIDE" si le certificat est reconnu pour ce nom, son empreinte SHA-256 (hex) s'il ne l'est pas,
+     *  ou null si rien n'est à apprendre (pas de TLS, VMess, serveur injoignable). */
+    public static String empreinteServeur(Configuration c, String adresse) {
+        try {
+            String lien = c.lienOriginal == null ? "" : c.lienOriginal;
+            int k = lien.indexOf("://");
+            if (k <= 0 || lien.startsWith("vmess://")) {
+                return null;
+            }
+            String type = c.type.name();
+            if (!type.equals("TROJAN") && !type.equals("VLESS")) {
+                return null;
+            }
+            Map<String, String> p = decouper(lien, k + 3).parametres;
+            String securite = valeur(p, "security", type.equals("TROJAN") ? "tls" : "none");
+            if (!securite.equalsIgnoreCase("tls")) {
+                return null;
+            }
+            String sni = c.sniManuel == null ? "" : c.sniManuel;
+            if (sni.isEmpty()) {
+                sni = valeur(p, "sni", valeur(p, "peer", valeur(p, "host", c.serveur)));
+            }
+            // 1) vérification normale
+            try (java.net.Socket brut = new java.net.Socket()) {
+                brut.connect(new java.net.InetSocketAddress(adresse, c.port), 8000);
+                brut.setSoTimeout(8000);
+                javax.net.ssl.SSLSocketFactory usine =
+                        (javax.net.ssl.SSLSocketFactory) javax.net.ssl.SSLSocketFactory.getDefault();
+                try (javax.net.ssl.SSLSocket ssl = (javax.net.ssl.SSLSocket)
+                        usine.createSocket(brut, sni, c.port, true)) {
+                    ssl.startHandshake();
+                    if (javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier()
+                            .verify(sni, ssl.getSession())) {
+                        return "VALIDE";
+                    }
+                }
+            } catch (javax.net.ssl.SSLException e) {
+                // certificat non reconnu : on lit son empreinte ci-dessous
+            }
+            // 2) lecture du certificat sans le vérifier (uniquement pour en lire l'empreinte)
+            javax.net.ssl.TrustManager[] tous = new javax.net.ssl.TrustManager[]{
+                new javax.net.ssl.X509TrustManager() {
+                    public void checkClientTrusted(java.security.cert.X509Certificate[] a, String t) { }
+                    public void checkServerTrusted(java.security.cert.X509Certificate[] a, String t) { }
+                    public java.security.cert.X509Certificate[] getAcceptedIssuers() {
+                        return new java.security.cert.X509Certificate[0];
+                    }
+                }};
+            javax.net.ssl.SSLContext ctx = javax.net.ssl.SSLContext.getInstance("TLS");
+            ctx.init(null, tous, null);
+            try (java.net.Socket brut2 = new java.net.Socket()) {
+                brut2.connect(new java.net.InetSocketAddress(adresse, c.port), 8000);
+                brut2.setSoTimeout(8000);
+                try (javax.net.ssl.SSLSocket ssl2 = (javax.net.ssl.SSLSocket)
+                        ctx.getSocketFactory().createSocket(brut2, sni, c.port, true)) {
+                    ssl2.startHandshake();
+                    java.security.cert.Certificate[] chaine = ssl2.getSession().getPeerCertificates();
+                    byte[] h = java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(chaine[0].getEncoded());
+                    StringBuilder sb = new StringBuilder();
+                    for (byte b : h) {
+                        sb.append(String.format(Locale.ROOT, "%02x", b));
+                    }
+                    return sb.toString();
+                }
+            }
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public static String relaisId = "";
+    public static int relaisPortLocal = 0;
+
+    private static boolean relaisActif(Configuration c) {
+        return relaisPortLocal > 0 && String.valueOf(c.id).equals(relaisId);
+    }
+
+    private static String relaisAdresse(Configuration c, String adresse) {
+        return relaisActif(c) ? "127.0.0.1" : adresse;
+    }
+
+    private static int relaisPort(Configuration c, int port) {
+        return relaisActif(c) ? relaisPortLocal : port;
+    }
+
+    private static Map<String, String> sansTls(Map<String, String> p) {
+        p.put("security", "none");
+        return p;
+    }
+
+    public static void arreterRelais() {
+        relaisPortLocal = 0;
+        relaisId = "";
+        RelaisTls.arreter();
+    }
+
+    /** Trojan : démarre le relais local TLS sans vérification de certificat. Renvoie false si impossible. */
+    public static boolean demarrerRelais(Configuration c, String adresse) {
+        try {
+            if (!c.type.name().equals("TROJAN")) {
+                return false;
+            }
+            String lien = c.lienOriginal == null ? "" : c.lienOriginal;
+            Map<String, String> p = decouper(lien, "trojan://".length()).parametres;
+            String sni = c.sniManuel == null ? "" : c.sniManuel;
+            if (sni.isEmpty()) {
+                sni = valeur(p, "sni", valeur(p, "peer", valeur(p, "host", c.serveur)));
+            }
+            if (sni.isEmpty()) {
+                sni = c.serveur;
+            }
+            RelaisTls.definirHote(c.serveur, adresse);
+            int port = RelaisTls.demarrer(adresse, c.port, sni);
+            relaisId = String.valueOf(c.id);
+            relaisPortLocal = port;
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
 
     private static Lien decouper(String lien, int longueurSchema) throws ErreurImport {
         Lien l = new Lien();

@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.TrafficStats;
 import android.os.Build;
+import com.yiwalo.tunnel.vpn.YiwaloVpnService;
 import android.content.SharedPreferences;
 import java.text.SimpleDateFormat;
 import java.util.Calendar;
@@ -42,7 +43,6 @@ final class ConsommationStore {
         e.putLong("total_rx", p.getLong("total_rx", 0) + deltaRx);
         e.putLong("total_tx", p.getLong("total_tx", 0) + deltaTx);
         e.apply();
-        verifierQuota(c);
     }
 
     private static long dernierRx = -1, dernierTx = -1;
@@ -70,13 +70,35 @@ final class ConsommationStore {
         return c.getSharedPreferences(PREFS_QUOTA, Context.MODE_PRIVATE);
     }
 
-    /** periode = "jour" ou "mois". unite = 0 pour Mo, 1 pour Go. texte vide = pas de limite. */
+    /** periode = "alerte" (sonnerie) ou "coupure" (alerte + déconnexion). unite = 0 pour Mo, 1 pour Go. texte vide = pas de limite. */
     static void definirLimite(Context c, String periode, String texte, int unite) {
-        quota(c).edit()
+        long avant = limiteOctets(c, periode);
+        SharedPreferences.Editor e = quota(c).edit()
                 .putString("val_" + periode, texte == null ? "" : texte.trim())
-                .putInt("unite_" + periode, unite)
-                .putInt("niveau_" + periode, 0)
-                .apply();
+                .putInt("unite_" + periode, unite);
+        e.commit();
+        // les alertes déjà envoyées ne sont remises à zéro que si la limite change vraiment
+        if (limiteOctets(c, periode) != avant) {
+            quota(c).edit().remove("fait_" + periode).apply();
+        }
+    }
+
+    /**
+     * Lit un nombre saisi par l'utilisateur : 1, 2, 1,2, 1.5, 0,75 ... (virgule ou point).
+     * Retourne 0 si vide, -1 si ce n'est pas un nombre.
+     */
+    static double lireNombre(String texte) {
+        if (texte == null) return 0;
+        String t = texte.trim().replace(" ", "").replace(',', '.');
+        if (t.isEmpty() || t.equals(".")) return 0;
+        int p = t.indexOf('.');
+        if (p >= 0) t = t.substring(0, p + 1) + t.substring(p + 1).replace(".", "");
+        try {
+            double v = Double.parseDouble(t);
+            return (Double.isNaN(v) || Double.isInfinite(v)) ? -1 : v;
+        } catch (NumberFormatException e) {
+            return -1;
+        }
     }
 
     static String limiteTexte(Context c, String periode) {
@@ -88,89 +110,88 @@ final class ConsommationStore {
     }
 
     static long limiteOctets(Context c, String periode) {
-        String t = limiteTexte(c, periode).replace(',', '.');
-        if (t.isEmpty()) return 0;
-        try {
-            double v = Double.parseDouble(t);
-            if (v <= 0) return 0;
-            double mult = limiteUnite(c, periode) == 1 ? 1073741824d : 1048576d;
-            return (long) (v * mult);
-        } catch (NumberFormatException e) {
-            return 0;
-        }
+        double v = lireNombre(limiteTexte(c, periode));
+        if (v <= 0) return 0;
+        double mult = limiteUnite(c, periode) == 1 ? 1073741824d : 1048576d;
+        return (long) (v * mult);
     }
 
-    /** Alertes de quota calculées avec les valeurs réelles lues dans Android. */
-    static synchronized void verifierExterne(Context c, long utiliseJour, long utiliseMois) {
-        long lim = limiteOctets(c, "jour");
-        if (lim > 0) {
-            verifierPeriode(c, "jour", FMT.format(new Date()), "du jour", utiliseJour, lim);
+    /**
+     * Compare la consommation réelle (celle des paramètres Android) aux deux limites :
+     * « alerte » : limite du JOUR, simple notification avec un son discret ;
+     * « coupure » : limite du MOIS (cycle), notification avec une sirène puis déconnexion du VPN.
+     * Chaque limite ne se déclenche qu'une fois par jour, respectivement par cycle.
+     */
+    static synchronized void verifierCycle(Context c, long utiliseJour, long utiliseCycle) {
+        long lim = limiteOctets(c, "alerte");
+        String jour = FMT.format(new Date());
+        if (lim > 0 && utiliseJour >= lim && !dejaFait(c, "alerte", jour)) {
+            marquerFait(c, "alerte", jour);
+            notifier(c, true, utiliseJour, lim);
         }
-        lim = limiteOctets(c, "mois");
-        if (lim > 0) {
-            verifierPeriode(c, "mois", FMT_MOIS.format(new Date()), "du mois", utiliseMois, lim);
-        }
-    }
-
-    private static void verifierQuota(Context c) {
-        long lim = limiteOctets(c, "jour");
-        if (lim > 0) {
-            long[] u = jour(c, 0);
-            verifierPeriode(c, "jour", FMT.format(new Date()), "du jour", u[0] + u[1], lim);
-        }
-        lim = limiteOctets(c, "mois");
-        if (lim > 0) {
-            long[] u = mois(c);
-            verifierPeriode(c, "mois", FMT_MOIS.format(new Date()), "du mois", u[0] + u[1], lim);
-        }
-    }
-
-    private static void verifierPeriode(Context c, String periode, String idPeriode,
-                                        String libelle, long utilise, long lim) {
-        SharedPreferences q = quota(c);
-        String cleId = "periode_" + periode;
-        String cleNiveau = "niveau_" + periode;
-        int deja = idPeriode.equals(q.getString(cleId, "")) ? q.getInt(cleNiveau, 0) : 0;
-        int pct = (int) Math.min(100000L, utilise * 100L / lim);
-        int[] niveaux = {100, 80, 50};
-        for (int n : niveaux) {
-            if (pct >= n) {
-                if (n > deja) {
-                    q.edit().putString(cleId, idPeriode).putInt(cleNiveau, n).apply();
-                    notifier(c, periode, libelle, n, utilise, lim);
+        String cycle = ConsoSysteme.idCycle(c);
+        lim = limiteOctets(c, "coupure");
+        if (lim > 0 && utiliseCycle >= lim && !dejaFait(c, "coupure", cycle)) {
+            marquerFait(c, "coupure", cycle);
+            notifier(c, false, utiliseCycle, lim);
+            if (SuiviVpn.etat() != EtatVpn.DECONNECTE) {
+                try {
+                    c.startService(new Intent(c, YiwaloVpnService.class)
+                            .setAction(YiwaloVpnService.ACTION_DECONNECTER));
+                } catch (RuntimeException ignore) {
+                    // service non joignable : la notification a déjà prévenu l'utilisateur
                 }
-                break;
             }
         }
     }
 
-    private static void notifier(Context c, String periode, String libelle, int niveau,
-                                 long utilise, long lim) {
+    private static boolean dejaFait(Context c, String periode, String cycle) {
+        return cycle.equals(quota(c).getString("fait_" + periode, ""));
+    }
+
+    private static void marquerFait(Context c, String periode, String cycle) {
+        quota(c).edit().putString("fait_" + periode, cycle).commit();
+    }
+
+    private static void notifier(Context c, boolean sonnerie, long utilise, long lim) {
         try {
             NotificationManager nm =
                     (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
-            if (Build.VERSION.SDK_INT >= 26) {
-                nm.createNotificationChannel(new NotificationChannel(
-                        "quota", "Alertes de quota", NotificationManager.IMPORTANCE_HIGH));
+            String canal = sonnerie ? "quota_alerte_v2" : "quota_coupure_v2";
+            nm.deleteNotificationChannel("quota_sonnerie");
+            nm.deleteNotificationChannel("quota_coupure");
+            if (nm.getNotificationChannel(canal) == null) {
+                NotificationChannel ch = new NotificationChannel(canal,
+                        sonnerie ? "Limite du jour" : "Limite du mois (coupure du VPN)",
+                        NotificationManager.IMPORTANCE_HIGH);
+                // sons propres à l'application, différents l'un de l'autre
+                ch.setSound(android.net.Uri.parse("android.resource://" + c.getPackageName()
+                                + "/raw/" + (sonnerie ? "quota_alerte" : "quota_coupure")),
+                        new android.media.AudioAttributes.Builder()
+                                .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION)
+                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build());
+                ch.enableVibration(!sonnerie);
+                nm.createNotificationChannel(ch);
             }
-            String titre = niveau >= 100
-                    ? "Quota " + libelle + " atteint"
-                    : "Quota " + libelle + " : " + niveau + " % utilisé";
-            String texte = ConsommationView.taille(utilise) + " / " + ConsommationView.taille(lim);
-            Notification.Builder b = Build.VERSION.SDK_INT >= 26
-                    ? new Notification.Builder(c, "quota") : new Notification.Builder(c);
+            String titre = sonnerie
+                    ? "Limite du jour atteinte : " + ConsommationView.taille(lim)
+                    : "Limite du mois atteinte : " + ConsommationView.taille(lim);
+            String texte = sonnerie
+                    ? "Consommation aujourd’hui : " + ConsommationView.taille(utilise)
+                    : "Le VPN a été déconnecté. Consommation du mois : " + ConsommationView.taille(utilise);
+            Notification.Builder b = new Notification.Builder(c, canal);
             b.setSmallIcon(android.R.drawable.stat_sys_warning)
                     .setContentTitle(titre)
                     .setContentText(texte)
                     .setAutoCancel(true);
             Intent ouvrir = c.getPackageManager().getLaunchIntentForPackage(c.getPackageName());
             if (ouvrir != null) {
-                int flags = PendingIntent.FLAG_UPDATE_CURRENT
-                        | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
-                b.setContentIntent(PendingIntent.getActivity(c, 0, ouvrir, flags));
+                b.setContentIntent(PendingIntent.getActivity(c, 0, ouvrir,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
             }
-            nm.notify("jour".equals(periode) ? 4101 : 4102, b.build());
+            nm.notify(sonnerie ? 4101 : 4102, b.build());
         } catch (Exception ignore) {
             // pas de permission de notification : on ne plante pas
         }

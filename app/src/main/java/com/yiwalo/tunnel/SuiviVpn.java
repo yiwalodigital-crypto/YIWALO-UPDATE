@@ -65,8 +65,31 @@ public final class SuiviVpn {
     private static long cumulRx = 0;
     private static long cumulTx = 0;
 
-    /** Total reçu (segments précédents + segment en cours), -1 si non supporté. */
+    // Compteurs réels du téléphone (données mobiles, tous apps confondus), comme les
+    // paramètres Android : mesurés depuis la connexion, coupures de reconnexion incluses.
+    private static long baseMobRx = -1;
+    private static long baseMobTx = -1;
+    private static long cumulMobRx = 0;
+    private static long cumulMobTx = 0;
+
+    private static long mobRx() {
+        long a = TrafficStats.getMobileRxBytes();
+        return a == TrafficStats.UNSUPPORTED ? -1 : a;
+    }
+
+    private static long mobTx() {
+        long a = TrafficStats.getMobileTxBytes();
+        return a == TrafficStats.UNSUPPORTED ? -1 : a;
+    }
+
+    /** Total reçu : données mobiles réelles du téléphone, sinon trafic de l'application. */
     public static synchronized long totalRx() {
+        long mob = cumulMobRx;
+        if (etat == EtatVpn.CONNECTE && baseMobRx >= 0) {
+            long a = mobRx();
+            if (a >= 0) mob += Math.max(0, a - baseMobRx);
+        }
+        if (mob > 0) return mob;
         long n = cumulRx;
         if (etat == EtatVpn.CONNECTE && baseRx >= 0) {
             long a = TrafficStats.getUidRxBytes(android.os.Process.myUid());
@@ -77,6 +100,12 @@ public final class SuiviVpn {
     }
 
     public static synchronized long totalTx() {
+        long mob = cumulMobTx;
+        if (etat == EtatVpn.CONNECTE && baseMobTx >= 0) {
+            long a = mobTx();
+            if (a >= 0) mob += Math.max(0, a - baseMobTx);
+        }
+        if (mob > 0) return mob;
         long n = cumulTx;
         if (etat == EtatVpn.CONNECTE && baseTx >= 0) {
             long a = TrafficStats.getUidTxBytes(android.os.Process.myUid());
@@ -95,6 +124,12 @@ public final class SuiviVpn {
         if (tx != TrafficStats.UNSUPPORTED && baseTx >= 0) cumulTx += Math.max(0, tx - baseTx);
         baseRx = -1;
         baseTx = -1;
+        long mr = mobRx();
+        long mt = mobTx();
+        if (mr >= 0 && baseMobRx >= 0) cumulMobRx += Math.max(0, mr - baseMobRx);
+        if (mt >= 0 && baseMobTx >= 0) cumulMobTx += Math.max(0, mt - baseMobTx);
+        baseMobRx = -1;
+        baseMobTx = -1;
     }
 
     public static synchronized void definirLatence(long ms) {
@@ -106,6 +141,8 @@ public final class SuiviVpn {
         message = nouveauMessage == null ? "" : nouveauMessage;
         if (nouvelEtat == EtatVpn.CONNECTE) {
             debut = SystemClock.elapsedRealtime();
+            baseMobRx = mobRx();
+            baseMobTx = mobTx();
         } else {
             if (debut > 0) {
                 cumul += SystemClock.elapsedRealtime() - debut;
@@ -115,6 +152,8 @@ public final class SuiviVpn {
                 cumul = 0;
                 cumulRx = 0;
                 cumulTx = 0;
+                cumulMobRx = 0;
+                cumulMobTx = 0;
                 baseRx = -1;
                 baseTx = -1;
             }

@@ -2,27 +2,24 @@ package com.yiwalo.tunnel;
 
 import android.content.Context;
 import android.net.ConnectivityManager;
+import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.RouteInfo;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.net.HttpURLConnection;
 import java.net.InetAddress;
-import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.TreeSet;
 
 /** Test de fuite DNS : compare le résolveur utilisé avec celui de l'opérateur. */
 final class DnsView extends LinearLayout {
-    private static final String SONDE = "whoami.akamai.net";
-
     private final Context ctx;
     private final Handler h = new Handler(Looper.getMainLooper());
     private volatile int gen;
@@ -44,9 +41,9 @@ final class DnsView extends LinearLayout {
         saisie.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 14), Ui.dp(ctx, 16), Ui.dp(ctx, 16));
         saisie.addView(Ui.texte(ctx,
                 "Vérifie que tes requêtes DNS passent bien par le tunnel et non par le "
-                        + "serveur DNS de ton opérateur. Connecte d’abord le tunnel.",
+                        + "serveur DNS de ton opérateur. Le résultat est immédiat.",
                 13f, Ui.DISCRET, false));
-        bouton = Ui.bouton(ctx, "Lancer le test", Ui.BLEU, this::basculer);
+        bouton = Ui.bouton(ctx, "Relancer le test", Ui.BLEU, this::basculer);
         saisie.addView(bouton);
         ViewGroup.LayoutParams bl = bouton.getLayoutParams();
         if (bl instanceof ViewGroup.MarginLayoutParams) {
@@ -66,6 +63,7 @@ final class DnsView extends LinearLayout {
         liste.setOrientation(VERTICAL);
         res.addView(liste, marge(8));
         addView(res);
+        h.post(this::lancer);
     }
 
     private LinearLayout.LayoutParams marge(int haut) {
@@ -76,154 +74,138 @@ final class DnsView extends LinearLayout {
     }
 
     private void basculer() {
-        if (enCours) arreter(); else lancer();
-    }
-
-    private void arreter() {
-        gen++;
-        enCours = false;
-        verdict.setText("—");
-        verdict.setTextColor(Ui.TEXTE);
-        explication.setText("Test arrêté.");
-        bouton.setText("Relancer le test");
-        bouton.setBackground(Ui.fond(ctx, Ui.BLEU, 12, 0));
+        if (!enCours) lancer();
     }
 
     private void lancer() {
         final int g = ++gen;
         enCours = true;
         liste.removeAllViews();
-        verdict.setText("Test en cours…");
+        verdict.setText("Analyse…");
         verdict.setTextColor(Ui.TEXTE);
-        explication.setText("Interrogation des serveurs DNS…");
-        bouton.setText("Arrêter");
-        bouton.setBackground(Ui.fond(ctx, Ui.ROUGE, 12, 0));
+        explication.setText("");
+        bouton.setText("Analyse en cours…");
+        bouton.setBackground(Ui.fond(ctx, 0xFF475569, 12, 0));
         new Thread(() -> analyser(g), "yiwalo-dns").start();
     }
 
+    /**
+     * Lit la configuration réelle du réseau : DNS imposés par le tunnel, DNS des réseaux de
+     * l'opérateur, route par défaut. Aucun accès Internet : résultat immédiat et fiable, même
+     * si l'application elle-même est exclue du tunnel.
+     */
     private void analyser(final int g) {
+        String v;
+        int c;
+        String e;
+        final List<String[]> lignes = new ArrayList<>();
         try {
             final boolean vpn = "CONNECTE".equals(SuiviVpn.etat().name());
-            boolean dansTunnel = false;
-            ConnectivityManager cm = null;
-            try {
-                cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
-                Network actif = cm.getActiveNetwork();
-                NetworkCapabilities nc = actif == null ? null : cm.getNetworkCapabilities(actif);
-                dansTunnel = nc != null && nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
-            } catch (RuntimeException ignore) {
-                // état du réseau indisponible
-            }
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(
+                    Context.CONNECTIVITY_SERVICE);
 
-            List<String> utilises = resolveurs(null);
-            if (g != gen) return;
-
-            TreeSet<String> operateur = new TreeSet<>();
-            try {
-                for (TestConfigsView.Reseau r : TestConfigsView.reseauxActifs(ctx)) {
-                    if (g != gen) return;
-                    if (aTransportVpn(cm, r.net)) continue;
-                    operateur.addAll(resolveurs(r.net));
+            LinkProperties lpVpn = null;
+            TreeSet<String> dnsVpn = new TreeSet<>();
+            TreeSet<String> dnsOperateur = new TreeSet<>();
+            boolean routeDefaut = false;
+            boolean dnsPrive = false;
+            for (Network n : cm.getAllNetworks()) {
+                NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+                LinkProperties lp = cm.getLinkProperties(n);
+                if (nc == null || lp == null) continue;
+                if (nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    lpVpn = lp;
+                    for (InetAddress d : lp.getDnsServers()) dnsVpn.add(d.getHostAddress());
+                    for (RouteInfo r : lp.getRoutes()) {
+                        if (r.isDefaultRoute()) routeDefaut = true;
+                    }
+                } else if (nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                    for (InetAddress d : lp.getDnsServers()) dnsOperateur.add(d.getHostAddress());
                 }
-            } catch (RuntimeException ignore) {
-                // réseaux de l'opérateur indisponibles
+            }
+            if (lpVpn != null && Build.VERSION.SDK_INT >= 28) {
+                dnsPrive = lpVpn.isPrivateDnsActive();
             }
             if (g != gen) return;
 
-            String ip = ipPublique();
-            if (g != gen) return;
-
-            final List<String[]> lignes = new ArrayList<>();
             lignes.add(new String[]{"Tunnel", vpn ? "Connecté" : "Non connecté"});
-            String orgUtilise = "";
-            int n = 0;
-            for (String r : utilises) {
-                if (n++ >= 2) break;
-                String org = organisation(r);
-                if (n == 1) orgUtilise = org;
-                lignes.add(new String[]{"Résolveur utilisé",
-                        r + (org.isEmpty() ? "" : " (" + org + ")")});
+            if (lpVpn != null) {
+                lignes.add(new String[]{"DNS utilisés par tes applications",
+                        dnsVpn.isEmpty() ? "Aucun (DNS de l’opérateur)" : decrire(dnsVpn)});
             }
-            String orgOp = "";
-            n = 0;
-            for (String r : operateur) {
-                if (n++ >= 2) break;
-                String org = organisation(r);
-                if (n == 1) orgOp = org;
-                lignes.add(new String[]{"Résolveur de l’opérateur",
-                        r + (org.isEmpty() ? "" : " (" + org + ")")});
+            if (!dnsOperateur.isEmpty()) {
+                lignes.add(new String[]{"DNS de l’opérateur", decrire(dnsOperateur)});
             }
-            if (ip != null) {
-                String org = organisation(ip);
-                lignes.add(new String[]{"IP publique",
-                        ip + (org.isEmpty() ? "" : " (" + org + ")")});
+            if (lpVpn != null) {
+                lignes.add(new String[]{"Trafic",
+                        routeDefaut ? "Entièrement dans le tunnel" : "Partiellement hors tunnel"});
+                if (dnsPrive) lignes.add(new String[]{"DNS privé", "Actif"});
             }
-            if (g != gen) return;
 
             boolean commun = false;
-            for (String r : utilises) {
-                if (operateur.contains(r)) commun = true;
+            for (String r : dnsVpn) {
+                if (dnsOperateur.contains(r)) commun = true;
             }
-            boolean memeOrg = !orgUtilise.isEmpty() && orgUtilise.equalsIgnoreCase(orgOp);
 
-            String v;
-            int c;
-            String e;
-            if (utilises.isEmpty()) {
-                v = "Test impossible";
-                c = Ui.ORANGE;
-                e = "Aucun serveur DNS n’a répondu. Vérifie ta connexion Internet.";
-            } else if (!vpn) {
+            if (!vpn || lpVpn == null) {
                 v = "Tunnel non connecté";
                 c = Ui.ORANGE;
-                e = "Connecte le tunnel puis relance le test. Pour l’instant, tes requêtes "
-                        + "DNS passent par ton opérateur.";
-            } else if (!dansTunnel) {
-                v = "Test peu fiable";
-                c = Ui.ORANGE;
-                e = "L’application est exclue du tunnel : ce test ne reflète pas le DNS "
-                        + "de tes autres applications.";
-            } else if (operateur.isEmpty()) {
-                v = "Comparaison impossible";
-                c = Ui.ORANGE;
-                e = "Le résolveur de ton opérateur n’a pas pu être mesuré.";
-            } else if (commun || memeOrg) {
+                e = "Connecte le tunnel puis relance le test. Pour l’instant, tes requêtes DNS "
+                        + "passent par ton opérateur.";
+            } else if (dnsVpn.isEmpty() || commun) {
                 v = "Fuite DNS détectée";
                 c = Ui.ROUGE;
-                e = "Tes requêtes DNS passent par le serveur de ton opérateur au lieu "
-                        + "du tunnel.";
+                e = "Tes requêtes DNS passent par le serveur de ton opérateur au lieu du tunnel.";
+            } else if (!routeDefaut) {
+                v = "Protection partielle";
+                c = Ui.ORANGE;
+                e = "Une partie du trafic ne passe pas par le tunnel : des requêtes DNS "
+                        + "peuvent en sortir.";
             } else {
                 v = "DNS protégé";
                 c = Ui.VERT;
-                e = "Tes requêtes DNS passent par le tunnel : le résolveur utilisé n’est "
-                        + "pas celui de ton opérateur.";
+                e = "Tes requêtes DNS passent par le tunnel et n’utilisent pas le serveur de "
+                        + "ton opérateur.";
             }
-            final String vF = v;
-            final String eF = e;
-            final int cF = c;
-            h.post(() -> {
-                if (g != gen) return;
-                enCours = false;
-                verdict.setText(vF);
-                verdict.setTextColor(cF);
-                explication.setText(eF);
-                afficher(lignes);
-                bouton.setText("Relancer le test");
-                bouton.setBackground(Ui.fond(ctx, Ui.BLEU, 12, 0));
-            });
-        } catch (final Exception ex) {
-            final String m = ex.getMessage() != null ? ex.getMessage()
-                    : ex.getClass().getSimpleName();
-            h.post(() -> {
-                if (g != gen) return;
-                enCours = false;
-                verdict.setText("Erreur");
-                verdict.setTextColor(Ui.ROUGE);
-                explication.setText(m);
-                bouton.setText("Relancer le test");
-                bouton.setBackground(Ui.fond(ctx, Ui.BLEU, 12, 0));
-            });
+        } catch (RuntimeException ex) {
+            v = "Test impossible";
+            c = Ui.ORANGE;
+            e = "L’état du réseau n’a pas pu être lu.";
         }
+        final String vF = v;
+        final String eF = e;
+        final int cF = c;
+        h.post(() -> {
+            if (g != gen) return;
+            enCours = false;
+            verdict.setText(vF);
+            verdict.setTextColor(cF);
+            explication.setText(eF);
+            afficher(lignes);
+            bouton.setText("Relancer le test");
+            bouton.setBackground(Ui.fond(ctx, Ui.BLEU, 12, 0));
+        });
+    }
+
+    private static String decrire(TreeSet<String> ips) {
+        StringBuilder sb = new StringBuilder();
+        int n = 0;
+        for (String ip : ips) {
+            if (n++ >= 3) break;
+            if (sb.length() > 0) sb.append("\n");
+            sb.append(ip);
+            String nom = fournisseur(ip);
+            if (!nom.isEmpty()) sb.append(" (").append(nom).append(")");
+        }
+        return sb.toString();
+    }
+
+    private static String fournisseur(String ip) {
+        if (ip.equals("1.1.1.1") || ip.equals("1.0.0.1")) return "Cloudflare";
+        if (ip.equals("8.8.8.8") || ip.equals("8.8.4.4")) return "Google";
+        if (ip.equals("9.9.9.9") || ip.equals("149.112.112.112")) return "Quad9";
+        if (ip.startsWith("208.67.222.") || ip.startsWith("208.67.220.")) return "OpenDNS";
+        return "";
     }
 
     private void afficher(List<String[]> lignes) {
@@ -237,71 +219,6 @@ final class DnsView extends LinearLayout {
             if (i > 0) liste.addView(Ui.separateur(ctx));
             liste.addView(bloc);
         }
-    }
-
-    private static boolean aTransportVpn(ConnectivityManager cm, Network n) {
-        if (cm == null || n == null) return false;
-        try {
-            NetworkCapabilities nc = cm.getNetworkCapabilities(n);
-            return nc != null && nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
-        } catch (RuntimeException e) {
-            return false;
-        }
-    }
-
-    /** Adresses des résolveurs DNS vues par Internet (réseau par défaut si net est null). */
-    private static List<String> resolveurs(Network net) {
-        TreeSet<String> set = new TreeSet<>();
-        for (int i = 0; i < 3 && set.isEmpty(); i++) {
-            try {
-                InetAddress[] a = net == null ? InetAddress.getAllByName(SONDE)
-                        : net.getAllByName(SONDE);
-                for (InetAddress x : a) {
-                    set.add(x.getHostAddress());
-                }
-            } catch (Exception ignore) {
-                // nouvel essai
-            }
-        }
-        return new ArrayList<>(set);
-    }
-
-    private static String lireUrl(String adresse, int delai) {
-        HttpURLConnection c = null;
-        try {
-            c = (HttpURLConnection) new URL(adresse).openConnection();
-            c.setConnectTimeout(delai);
-            c.setReadTimeout(delai);
-            if (c.getResponseCode() != 200) return "";
-            BufferedReader br = new BufferedReader(new InputStreamReader(c.getInputStream()));
-            try {
-                String l = br.readLine();
-                return l == null ? "" : l.trim();
-            } finally {
-                br.close();
-            }
-        } catch (Exception e) {
-            return "";
-        } finally {
-            if (c != null) c.disconnect();
-        }
-    }
-
-    private static String ipPublique() {
-        String[] urls = {"https://api.ipify.org", "https://ifconfig.me/ip"};
-        for (String u : urls) {
-            String r = lireUrl(u, 5000);
-            if (!r.isEmpty() && r.length() <= 45 && r.matches("[0-9a-fA-F:.]+")) return r;
-        }
-        return null;
-    }
-
-    private static String organisation(String ip) {
-        String r = lireUrl("https://ipinfo.io/" + ip + "/org", 4000);
-        if (r.isEmpty() || r.length() > 80 || r.startsWith("{") || r.startsWith("<")) {
-            return "";
-        }
-        return r;
     }
 
     @Override protected void onDetachedFromWindow() {

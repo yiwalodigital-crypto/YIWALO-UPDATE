@@ -124,6 +124,9 @@ public class MainActivity extends Activity implements AccueilView.Actions {
                             | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         }
         store = new ConfigStore(this);
+        if (store.purgerExpirees() > 0) {
+            android.widget.Toast.makeText(this, "Abonnement expiré : configuration supprimée.", android.widget.Toast.LENGTH_LONG).show();
+        }
 
         View racine = findViewById(R.id.racine);
         racine.setOnApplyWindowInsetsListener((vue, insets) -> {
@@ -207,7 +210,7 @@ public class MainActivity extends Activity implements AccueilView.Actions {
             }
         }
         texte = texte == null ? "" : texte.trim();
-        if (!texte.startsWith("YL") || !PartageConfig.estCode(texte)) {
+        if (!PartageConfig.commenceParCode(texte) || !PartageConfig.estCode(texte)) {
             T.toast(this, "Fichier non reconnu", Toast.LENGTH_LONG).show();
             return;
         }

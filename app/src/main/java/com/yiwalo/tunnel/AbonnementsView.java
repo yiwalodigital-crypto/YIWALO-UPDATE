@@ -131,23 +131,29 @@ public class AbonnementsView extends ScrollView {
         bp.topMargin = dp(18);
         racine.addView(bouton, bp);
 
-        racine.addView(texte("Votre ID est envoyé automatiquement dans le message. "
-                + "Le paiement et l’activation se font ensuite sur WhatsApp.",
+        TextView essai = texte("Essai gratuit • 1 par appareil", 16f, 0xFF22D3EE, true);
+        essai.setGravity(Gravity.CENTER);
+        essai.setPadding(dp(16), dp(14), dp(16), dp(14));
+        GradientDrawable ge = new GradientDrawable();
+        ge.setCornerRadius(dp(28));
+        ge.setColor(0x00000000);
+        ge.setStroke(dp(2), 0xFF22D3EE);
+        essai.setBackground(ge);
+        essai.setOnClickListener(v -> AbonnementFlux.essai(ctx, RESEAUX[reseau], idAppareil));
+        LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ep.topMargin = dp(12);
+        racine.addView(essai, ep);
+
+        racine.addView(texte("Votre ID est envoyé automatiquement avec la commande. "
+                + "Le paiement se fait par Mobile Money, l’activation est automatique.",
                 12f, 0xFF64748B, false));
         maj();
+        AbonnementFlux.reprendre(ctx, idAppareil);
     }
 
     private void commander() {
-        String message = "Bonjour, je souhaite un abonnement YIWALO TUNNEL.\n"
-                + "Réseau : " + RESEAUX[reseau] + "\n"
-                + "Durée : " + DUREES[duree] + " (" + PRIX[duree] + " F)\n"
-                + "Mon ID : " + idAppareil;
-        try {
-            ctx.startActivity(new Intent(Intent.ACTION_VIEW,
-                    Uri.parse("https://wa.me/" + NUMERO + "?text=" + Uri.encode(message))));
-        } catch (RuntimeException e) {
-            T.toast(ctx, "WhatsApp introuvable", Toast.LENGTH_LONG).show();
-        }
+        AbonnementFlux.demarrer(ctx, RESEAUX[reseau], duree == 0 ? 7 : 30, idAppareil);
     }
 
     private void maj() {
@@ -162,7 +168,7 @@ public class AbonnementsView extends ScrollView {
                 new int[]{couleur, 0xFF7C3AED});
         g.setCornerRadius(dp(28));
         bouton.setBackground(g);
-        bouton.setText("Commander sur WhatsApp • " + PRIX[duree] + " F");
+        bouton.setText("Commander • " + PRIX[duree] + " F");
     }
 
     private void style(View v, boolean actif, int couleur) {

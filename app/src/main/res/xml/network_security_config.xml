@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">113.30.149.133</domain>
+        <domain includeSubdomains="false">185.47.172.57</domain>
+        <domain includeSubdomains="false">yiwalo.yiwaloservice.site</domain>
+    </domain-config>
+</network-security-config>

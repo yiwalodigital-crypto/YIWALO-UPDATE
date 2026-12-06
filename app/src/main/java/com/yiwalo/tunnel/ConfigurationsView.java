@@ -253,9 +253,29 @@ public class ConfigurationsView extends LinearLayout {
         LinearLayout icones = new LinearLayout(contexte);
         icones.setOrientation(HORIZONTAL);
         icones.addView(icone(R.drawable.ic_copier, v -> {
-            ClipboardManager cm = (ClipboardManager) contexte.getSystemService(Context.CLIPBOARD_SERVICE);
-            cm.setPrimaryClip(ClipData.newPlainText("config", (c.verrouille || c.lienOriginal == null || c.lienOriginal.isEmpty()) ? resume : c.lienOriginal));
-            T.toast(contexte, "Copié", Toast.LENGTH_SHORT).show();
+            if (c.verrouille) {
+                T.toast(contexte, "Configuration verrouillée", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            try {
+                // Copie chiffrée (code YL1:) : importable uniquement dans YIWALO TUNNEL
+                PartageConfig.Options o = new PartageConfig.Options();
+                o.expire = c.test ? 0 : c.expireLe;
+                o.test = c.test;
+                o.testDuree = c.testDureeMs;
+                o.message = c.message == null ? "" : c.message;
+                o.verrouille = c.verrouille; // garde l'état réel : non verrouillée -> reste non verrouillée
+                o.mobile = c.mobileSeulement;
+                o.root = c.bloquerRoot;
+                o.store = c.storeSeulement;
+                o.appareils = c.appareils == null ? "" : c.appareils;
+                String code = PartageConfig.exporter(c, o);
+                ClipboardManager cm = (ClipboardManager) contexte.getSystemService(Context.CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(ClipData.newPlainText("yiwalo", code));
+                T.toast(contexte, "Copié (chiffré)", Toast.LENGTH_SHORT).show();
+            } catch (Exception e) {
+                T.toast(contexte, "Erreur de copie", Toast.LENGTH_LONG).show();
+            }
         }));
         icones.addView(icone(R.drawable.ic_partager, v -> PartageDialogue.ouvrir(contexte, c)));
         icones.addView(icone(R.drawable.ic_modifier, v -> {
@@ -495,6 +515,8 @@ public class ConfigurationsView extends LinearLayout {
                         nouvelle.bloquerRoot = c.bloquerRoot;
                         nouvelle.storeSeulement = c.storeSeulement;
                         nouvelle.appareils = c.appareils;
+                        nouvelle.test = c.test;
+                        nouvelle.testDureeMs = c.testDureeMs;
                         store.remplacer(nouvelle);
                         T.toast(ctx, "Enregistré", Toast.LENGTH_SHORT).show();
                         rafraichir();
@@ -596,22 +618,20 @@ public class ConfigurationsView extends LinearLayout {
             T.toast(contexte, "Code invalide ou mot de passe incorrect", Toast.LENGTH_LONG).show();
             return;
         }
-        String suite = c.message.isEmpty() ? "" : "\n\n" + c.message;
+        String msg = c.message == null ? "" : c.message;
+        String essai = PartageConfig.appliquerEssai(contexte, c);
+        if (essai != null) {
+            MessageHtml.afficher(contexte, c.nom, essai, msg, R.string.cfg_ok, c.expireLe, true);
+            return;
+        }
         if (PartageConfig.expiree(c)) {
-            new AlertDialog.Builder(contexte)
-                    .setTitle(T.t("Configuration expirée"))
-                    .setMessage(T.t("Expirée le " + PartageConfig.formater(c.expireLe) + suite))
-                    .setPositiveButton(T.t(R.string.cfg_ok), null)
-                    .show();
+            MessageHtml.afficher(contexte, "Configuration expirée",
+                    "Expirée le " + PartageConfig.formater(c.expireLe), msg, R.string.cfg_ok);
             return;
         }
         String refus = PartageConfig.verifierAcces(contexte, c);
         if (refus != null) {
-            new AlertDialog.Builder(contexte)
-                    .setTitle(T.t(c.nom))
-                    .setMessage(T.t(refus + suite))
-                    .setPositiveButton(T.t(R.string.cfg_ok), null)
-                    .show();
+            MessageHtml.afficher(contexte, c.nom, refus, msg, R.string.cfg_ok);
             return;
         }
         boolean ajoute = false;
@@ -637,6 +657,8 @@ public class ConfigurationsView extends LinearLayout {
             maj.bloquerRoot = c.bloquerRoot;
             maj.storeSeulement = c.storeSeulement;
             maj.appareils = c.appareils;
+            maj.test = c.test;
+            maj.testDureeMs = c.testDureeMs;
             maj.slowNs = c.slowNs;
             maj.slowCle = c.slowCle;
             maj.slowResolveur = c.slowResolveur;
@@ -652,12 +674,7 @@ public class ConfigurationsView extends LinearLayout {
         rafraichir();
         String info = ajoute ? "Configuration ajoutée"
                 : (renouvele ? "Configuration renouvelée" : "Configuration déjà présente");
-        if (c.expireLe > 0) info += "\nExpire le " + PartageConfig.formater(c.expireLe);
-        new AlertDialog.Builder(contexte)
-                .setTitle(T.t(c.nom))
-                .setMessage(T.t(info + suite))
-                .setPositiveButton(T.t(R.string.cfg_ok), null)
-                .show();
+        MessageHtml.afficher(contexte, c.nom, info, msg, R.string.cfg_ok, c.expireLe, c.test);
     }
 
     private int dp(int valeur) {

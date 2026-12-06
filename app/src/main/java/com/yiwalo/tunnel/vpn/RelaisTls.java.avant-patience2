@@ -1,0 +1,165 @@
+package com.yiwalo.tunnel.vpn;
+
+import com.yiwalo.tunnel.Journal;
+
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
+
+/** Relais local : le moteur parle en clair à 127.0.0.1, ce relais ouvre le TLS vers le serveur sans vérifier le certificat. */
+public final class RelaisTls {
+
+    private static ServerSocket serveur;
+    private static volatile SSLContext contexte;
+    private static volatile int generation = 0;
+    private static volatile long dernierJournal = 0;
+    private static volatile int reussites = 0;
+    private static volatile int echecs = 0;
+    private static final CopyOnWriteArrayList<Socket> OUVERTS = new CopyOnWriteArrayList<>();
+
+    private RelaisTls() {
+    }
+
+    public static synchronized int demarrer(final String ip, final int port, final String sni) throws Exception {
+        arreter();
+        if (contexte == null) {
+            SSLContext c = SSLContext.getInstance("TLS");
+            c.init(null, new TrustManager[]{new X509TrustManager() {
+                public void checkClientTrusted(java.security.cert.X509Certificate[] a, String t) { }
+                public void checkServerTrusted(java.security.cert.X509Certificate[] a, String t) { }
+                public java.security.cert.X509Certificate[] getAcceptedIssuers() {
+                    return new java.security.cert.X509Certificate[0];
+                }
+            }}, null);
+            contexte = c;
+        }
+        final int gen = ++generation;
+        reussites = 0;
+        echecs = 0;
+        dernierJournal = 0;
+        final ServerSocket ss = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+        serveur = ss;
+        Thread accepteur = new Thread(() -> {
+            while (!ss.isClosed()) {
+                try {
+                    final Socket client = ss.accept();
+                    Thread t = new Thread(() -> relayer(client, ip, port, sni, gen), "relais-tls");
+                    t.setDaemon(true);
+                    t.start();
+                } catch (Exception e) {
+                    break;
+                }
+            }
+        }, "relais-tls-accept");
+        accepteur.setDaemon(true);
+        accepteur.start();
+        return ss.getLocalPort();
+    }
+
+    public static synchronized void arreter() {
+        generation++;
+        try {
+            if (serveur != null) {
+                serveur.close();
+            }
+        } catch (Exception ignore) {
+        }
+        serveur = null;
+        for (Socket s : OUVERTS) {
+            fermer(s);
+        }
+        OUVERTS.clear();
+    }
+
+    private static void relayer(Socket client, String ip, int port, String sni, int gen) {
+        SSLSocket tls = null;
+        Exception derniere = null;
+        for (int essai = 0; essai < 3 && tls == null && gen == generation; essai++) {
+            Socket brut = null;
+            try {
+                brut = new Socket();
+                brut.setTcpNoDelay(true);
+                brut.setKeepAlive(true);
+                brut.connect(new InetSocketAddress(ip, port), 4000);
+                SSLSocket t = (SSLSocket) contexte.getSocketFactory().createSocket(brut, sni, port, true);
+                t.setSoTimeout(8000);
+                t.startHandshake();
+                t.setSoTimeout(0);
+                tls = t;
+            } catch (Exception e) {
+                derniere = e;
+                fermer(brut);
+            }
+        }
+        if (tls == null || gen != generation) {
+            if (tls == null && gen == generation) {
+                echecs++;
+                signaler(derniere);
+            }
+            fermer(client);
+            fermer(tls);
+            return;
+        }
+        reussites++;
+        final SSLSocket serveurTls = tls;
+        try {
+            client.setTcpNoDelay(true);
+            OUVERTS.add(client);
+            OUVERTS.add(serveurTls);
+            Thread aller = new Thread(() -> pomper(client, serveurTls), "relais-aller");
+            aller.setDaemon(true);
+            aller.start();
+            pomper(serveurTls, client);
+        } catch (Exception e) {
+            fermer(client);
+            fermer(serveurTls);
+        }
+    }
+
+    private static void signaler(Exception e) {
+        long maintenant = System.currentTimeMillis();
+        if (maintenant - dernierJournal < 5000) {
+            return;
+        }
+        dernierJournal = maintenant;
+        Journal.info("Relais TLS : " + echecs + " échec(s) pour " + reussites + " réussite(s). Dernière erreur : "
+                + (e == null ? "?" : e.getClass().getSimpleName() + " : " + e.getMessage()));
+    }
+
+    private static void pomper(Socket de, Socket vers) {
+        byte[] tampon = new byte[16384];
+        try {
+            InputStream in = de.getInputStream();
+            OutputStream out = vers.getOutputStream();
+            int n;
+            while ((n = in.read(tampon)) >= 0) {
+                out.write(tampon, 0, n);
+                out.flush();
+            }
+        } catch (Exception ignore) {
+        } finally {
+            fermer(de);
+            fermer(vers);
+        }
+    }
+
+    private static void fermer(Socket s) {
+        if (s == null) {
+            return;
+        }
+        OUVERTS.remove(s);
+        try {
+            s.close();
+        } catch (Exception ignore) {
+        }
+    }
+}

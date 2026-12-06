@@ -27,7 +27,7 @@ public final class Journal {
         }
     }
 
-    private static final int MAXIMUM = 500;
+    private static final int MAXIMUM = 1000;
     private static final List<Ligne> LIGNES = new ArrayList<>();
 
     private static final Pattern MOTIF_UUID = Pattern.compile(
@@ -36,6 +36,14 @@ public final class Journal {
             "(?i)(password|pass|pbk|sid|key)\\s*[=:]\\s*\\S+");
 
     private Journal() {
+    }
+
+    /** Marque d'un message du serveur au format HTML (bannière SSH). */
+    public static final String MARQUE_HTML = "\u0001HTML\u0001";
+
+    /** Message du serveur (bannière SSH), gardé tel quel pour l'afficher mis en forme. */
+    public static void banniere(String html) {
+        ajouter(Niveau.INFO, MARQUE_HTML + html);
     }
 
     public static void info(String message) {
@@ -50,18 +58,59 @@ public final class Journal {
         ajouter(Niveau.ERREUR, message);
     }
 
+    /** Ligne de ping du tunnel (une toutes les 5 s quand tout va bien). */
+    public static void ping(long ms) {
+        ajouter(Niveau.INFO, "Ping HTTP 200 OK (" + ms + " ms)");
+    }
+
+    /** Sonde sans réponse (réseau coupé ou tunnel lent) : la reconnexion se fait en silence. */
+    private static long dernierPingTimeout = 0;
+
+    /** Évite de remplir le journal de lignes rouges identiques : une toutes les 20 s au plus. */
+    private static synchronized boolean pingTimeoutRecent() {
+        long t = System.currentTimeMillis();
+        if (t - dernierPingTimeout < 20000) {
+            return true;
+        }
+        dernierPingTimeout = t;
+        return false;
+    }
+
+    public static void pingTimeout() {
+        if (pingTimeoutRecent()) {
+            return;
+        }
+        ajouter(Niveau.ERREUR, "Ping timeout");
+    }
+
+    /** Idem, avec la vraie cause de l'échec de la sonde. */
+    public static void pingTimeout(String cause) {
+        if (pingTimeoutRecent()) {
+            return;
+        }
+        boolean simple = cause == null || cause.isEmpty() || estErreurReseau(cause)
+                || cause.toLowerCase(Locale.ROOT).contains("pas de réponse");
+        ajouter(Niveau.ERREUR, simple ? "Ping timeout" : "Ping timeout — " + cause);
+    }
+
     private static final String[] MOTIFS_RESEAU = {
             "i/o timeout", "timed out", "connection reset", "no route to host",
             "network is unreachable", "broken pipe", "unexpected eof",
             "use of closed network connection", "connection refused",
             "connection abort", "software caused", "failed to dial", "dial tcp",
             "eof", "deadline exceeded", "no such host", "connection closed",
-            "read tcp", "write tcp", "handshake timeout", "operation timed out"};
+            "read tcp", "write tcp", "handshake timeout", "operation timed out",
+            "failed to connect", "unreachable", "sockettimeoutexception", "unknownhost",
+            "connect timed out", "read timed out"};
+
+    public static boolean estReseau(String message) {
+        return message != null && estErreurReseau(message);
+    }
 
     /** Vrai si la ligne du moteur décrit un simple souci de réseau (pas un bug ni un certificat). */
     private static boolean estErreurReseau(String message) {
         String m = message.toLowerCase(Locale.ROOT);
-        if (m.contains("x509") || m.contains("certificate") || m.contains("tls: failed")) {
+        if (m.contains("x509") || m.contains("certificate") || m.contains("tls: failed") || m.contains("peer cert")) {
             return false;
         }
         for (String motif : MOTIFS_RESEAU) {
@@ -79,10 +128,6 @@ public final class Journal {
                     return;
                 }
             }
-        }
-        if (message != null && message.startsWith("[moteur]") && estErreurReseau(message)) {
-            niveau = Niveau.INFO;
-            message = "Ping timeout";
         }
         String propre = masquer(message == null ? "" : message);
         LIGNES.add(new Ligne(System.currentTimeMillis(), niveau, propre));
@@ -151,7 +196,10 @@ public final class Journal {
         for (Ligne l : LIGNES) {
             sb.append(format.format(new Date(l.heure)))
                     .append(" [").append(l.niveau.name()).append("] ")
-                    .append(l.message).append("\n");
+                    .append(l.message.startsWith(MARQUE_HTML)
+                            ? l.message.substring(MARQUE_HTML.length())
+                                    .replaceAll("(?i)<br\\s*/?>", "\n").replaceAll("<[^>]*>", "").trim()
+                            : l.message).append("\n");
         }
         return sb.toString();
     }
