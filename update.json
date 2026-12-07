@@ -1,8 +1,8 @@
 {
-  "versionCode": 83,
-  "versionName": "2.10.27",
-  "apkUrl": "https://github.com/yiwalodigital-crypto/YIWALO-UPDATE/releases/download/v2.10.27/YIWALO-Tunnel-2.10.27.apk",
-  "sha256": "56b37cf01c7c77e010558f0e142a986f19435a40f9d89005f58f0635c5f0ca7f",
-  "changelog": "Rend le moteur plus tolérant au réseau faible, réduit les redémarrages inutiles et masque les messages de diagnostic interne",
+  "versionCode": 84,
+  "versionName": "2.10.28",
+  "apkUrl": "https://github.com/yiwalodigital-crypto/YIWALO-UPDATE/releases/download/v2.10.28/YIWALO-Tunnel-2.10.28.apk",
+  "sha256": "7170b96e9d13f094624affc51f92be96a65d314f600cccb14c6c0f8bd882d144",
+  "changelog": "Masque un message technique interne du moteur (sans impact sur la connexion)",
   "force": false
 }
