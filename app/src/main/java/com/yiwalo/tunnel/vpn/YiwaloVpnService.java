@@ -1027,7 +1027,7 @@ public class YiwaloVpnService extends VpnService {
                     Journal.ping(l);
                     // test d'une connexion NEUVE (comme les applications) toutes les 3 sondes
                     cycleNeuve++;
-                    if (!slowMode && !trafic && cycleNeuve % 6 == 0) {
+                    if (!slowMode && cycleNeuve % 3 == 0) {
                         long f = tester(r, SONDES[0], 15000);
                         if (f < 0 && !arret && SONDES.length > 1) {
                             f = tester(r, SONDES[1], 15000);
@@ -1037,11 +1037,12 @@ public class YiwaloVpnService extends VpnService {
                         }
                         if (f < 0) {
                             neuvesEchecs++;
-                            if (neuvesEchecs >= 3) {
+                            if (neuvesEchecs >= 2) {
                                 Journal.pingTimeout();
                             detail("Connexion neuve sans reponse : " + causeSonde);
                             }
-                            if (neuvesEchecs >= 3 && reseauDisponible()) {
+                            if (neuvesEchecs >= 2 && reseauDisponible()
+                                    && maintenant - derniereRelance > 90000L) {
                                 derniereRelance = SystemClock.elapsedRealtime();
                                 reconnexionRapide = true;
                                 throw new ErreurVpn("Les nouvelles connexions ne passent plus : "
