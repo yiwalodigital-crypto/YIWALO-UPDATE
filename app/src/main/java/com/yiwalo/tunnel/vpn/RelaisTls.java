@@ -177,7 +177,7 @@ public final class RelaisTls {
             pris = POIGNEES.tryAcquire(20, java.util.concurrent.TimeUnit.SECONDS);
             SSLSocket t = ouvrirTlsBrut(ip, port, sni, gen);
             if (t == null) {
-                pauseJusqua = System.currentTimeMillis() + 1500;
+                pauseJusqua = System.currentTimeMillis() + 3000;
             }
             return t;
         } catch (InterruptedException e) {
@@ -199,7 +199,7 @@ public final class RelaisTls {
                 OUVERTS.add(brut);
                 brut.setTcpNoDelay(true);
                 brut.setKeepAlive(true);
-                brut.connect(new InetSocketAddress(cible, port), 8000);
+                brut.connect(new InetSocketAddress(cible, port), 5000);
                 optionsReseau(brut);
                 SSLSocket t = (SSLSocket) contexte.getSocketFactory().createSocket(brut, sni, port, true);
                 t.setSoTimeout(12000);
@@ -289,8 +289,7 @@ public final class RelaisTls {
         dernierJournal = maintenant;
         String texte = "Relais TLS : serveur injoignable (" + suite + " échecs de suite). Dernière erreur : "
                 + (e == null ? "?" : e.getClass().getSimpleName() + " : " + e.getMessage());
-        // diagnostic : la vraie cause des coupures doit apparaître dans le journal
-        if (suite >= 2) Journal.avertissement(texte);
+        // bruit inutile pour l'utilisateur : la vraie coupure est deja visible via "Ping timeout"
     }
 
     private static void pomper(Socket de, Socket vers) {

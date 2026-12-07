@@ -947,9 +947,9 @@ public class YiwaloVpnService extends VpnService {
         final boolean slowMode = procDnstt != null;
         final long intervalle = slowMode ? 10000L : 5000L;
         final int delaiSonde = slowMode ? 40000 : 20000;
-        final int echecsAvantRelance = slowMode ? 4 : 3;
-        final long patience = slowMode ? 90000L : 40000L;
-        final long patienceChangement = slowMode ? 60000L : 20000L;
+        final int echecsAvantRelance = slowMode ? 4 : 5;
+        final long patience = slowMode ? 90000L : 90000L;
+        final long patienceChangement = slowMode ? 60000L : 45000L;
         reseauChange = false;
         surveillerReseau();
         long maintenant = SystemClock.elapsedRealtime();
@@ -1038,7 +1038,8 @@ public class YiwaloVpnService extends VpnService {
                         if (f < 0) {
                             neuvesEchecs++;
                             if (neuvesEchecs >= 3) {
-                                Journal.pingTimeout(causeSonde);
+                                Journal.pingTimeout();
+                            detail("Connexion neuve sans reponse : " + causeSonde);
                             }
                             if (neuvesEchecs >= 3 && reseauDisponible()) {
                                 derniereRelance = SystemClock.elapsedRealtime();
@@ -1054,7 +1055,8 @@ public class YiwaloVpnService extends VpnService {
                 }
                 echecs++;
                 if (echecs >= 1) {
-                    Journal.pingTimeout(causeSonde);
+                    Journal.pingTimeout();
+                    detail("Ping sans reponse : " + causeSonde);
                 }
                 if (trafic && echecs < echecsAvantRelance + 2) {
                     // ping perdu mais des données circulent : le tunnel travaille sans doute
@@ -1062,10 +1064,11 @@ public class YiwaloVpnService extends VpnService {
                 }
                 long depuis = maintenant - Math.max(dernierOk, changementLe);
                 long limite = changementLe > dernierOk ? patienceChangement : patience;
-                if (echecs >= echecsAvantRelance && depuis >= limite && reseauDisponible()) {
+                if (echecs >= echecsAvantRelance && depuis >= limite && reseauDisponible()
+                        && maintenant - derniereRelance > 120000L) {
                     derniereRelance = maintenant;
                     reconnexionRapide = true;
-                    Journal.avertissement("Tunnel bloqué : relance automatique du moteur…");
+                    detail("Tunnel bloque : relance automatique du moteur...");
                     throw new ErreurVpn("Le tunnel ne répond plus : relance silencieuse du moteur.");
                 }
             }
@@ -1727,7 +1730,9 @@ public class YiwaloVpnService extends VpnService {
                     dernier = corps;
                     garderDiagnostic(corps);
                     if ((erreurMoteur && ligne.contains("connection was refused"))
-                            || Journal.estReseau(corps) || corps.contains("common/mux")) {
+                            || Journal.estReseau(corps) || corps.contains("common/mux")
+                            || corps.contains("app/dns") || corps.contains("closed pipe")
+                            || corps.contains("read/write on closed")) {
                         continue;
                     }
                     if (nbAvertissementsMoteur < 80) {
