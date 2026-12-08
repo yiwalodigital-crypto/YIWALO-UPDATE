@@ -1,8 +1,8 @@
 {
-  "versionCode": 84,
-  "versionName": "2.10.28",
-  "apkUrl": "https://github.com/yiwalodigital-crypto/YIWALO-UPDATE/releases/download/v2.10.28/YIWALO-Tunnel-2.10.28.apk",
-  "sha256": "7170b96e9d13f094624affc51f92be96a65d314f600cccb14c6c0f8bd882d144",
-  "changelog": "Masque un message technique interne du moteur (sans impact sur la connexion)",
+  "versionCode": 85,
+  "versionName": "2.10.29",
+  "apkUrl": "https://github.com/yiwalodigital-crypto/YIWALO-UPDATE/releases/download/v2.10.29/YIWALO-Tunnel-2.10.29.apk",
+  "sha256": "5cf8e468e9e2f50c2184c28c127e65d7f33f8aaeff72b3d20243e41a4b8c9737",
+  "changelog": "Détecte et corrige plus vite les blocages de nouvelles connexions (ping OK mais navigation bloquée)",
   "force": false
 }
