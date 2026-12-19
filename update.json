@@ -1,8 +1,8 @@
 {
-  "versionCode": 85,
-  "versionName": "2.10.29",
-  "apkUrl": "https://github.com/yiwalodigital-crypto/YIWALO-UPDATE/releases/download/v2.10.29/YIWALO-Tunnel-2.10.29.apk",
-  "sha256": "5cf8e468e9e2f50c2184c28c127e65d7f33f8aaeff72b3d20243e41a4b8c9737",
-  "changelog": "Détecte et corrige plus vite les blocages de nouvelles connexions (ping OK mais navigation bloquée)",
+  "versionCode": 86,
+  "versionName": "2.10.30",
+  "apkUrl": "https://github.com/yiwalodigital-crypto/YIWALO-UPDATE/releases/download/v2.10.30/YIWALO-Tunnel-2.10.30.apk",
+  "sha256": "cc5bdf7d2ef9cd6f6070e1a85d483f882f6fe94763d950c3cd5dbea6e924755a",
+  "changelog": "- Connexion plus rapide et plus stable (port 443, mux réduit)\n- Moins de reconnexions inutiles\n- Bouton retour du téléphone pour naviguer dans les menus",
   "force": false
 }
