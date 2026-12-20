@@ -117,6 +117,11 @@ public class MainActivity extends Activity implements AccueilView.Actions {
     protected void onCreate(Bundle etat) {
         super.onCreate(etat);
         setContentView(R.layout.activity_main);
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    () -> gererRetour());
+        }
         if (!getSharedPreferences("yiwalo_apparence", MODE_PRIVATE).getBoolean("sombre", true)
                 && android.os.Build.VERSION.SDK_INT >= 26) {
             getWindow().getDecorView().setSystemUiVisibility(
@@ -294,6 +299,10 @@ public class MainActivity extends Activity implements AccueilView.Actions {
             f.addView(ligneMini("V2Ray", "", 0xFF4ADE80, () -> {
                 dlg.dismiss();
                 afficherSaisieV2ray();
+            }));
+            f.addView(ligneMini("Hysteria2", "", 0xFFFF9F43, () -> {
+                dlg.dismiss();
+                FormulaireQuic.ouvrir(this, store, null, com.yiwalo.tunnel.config.TypeConnexion.HYSTERIA2, this::actualiserAccueil);
             }));
             f.addView(ligneMini("Slow DNS", "", 0xFF4ADE80, () -> {
                 dlg.dismiss();
@@ -560,7 +569,32 @@ f.addView(ligneMini("SSH", "", 0xFF4ADE80, () -> {
         return icone;
     }
 
+    private int ecranCourant = 0;
+    private int ecranPrecedent = 0;
+
+    @Override
+    public void onBackPressed() {
+        gererRetour();
+    }
+
+    private void gererRetour() {
+        if (ecranCourant == 4 && contenu.getChildCount() > 0
+                && contenu.getChildAt(0) instanceof PlusView
+                && ((PlusView) contenu.getChildAt(0)).fermerSousPage()) {
+            return;
+        }
+        if (ecranCourant == 4 && ecranPrecedent != 4) {
+            afficher(ecranPrecedent);
+        } else if (ecranCourant != 0) {
+            afficher(0);
+        } else {
+            moveTaskToBack(true); // le VPN reste actif
+        }
+    }
+
     public void afficher(int index) {
+        if (index != ecranCourant) { ecranPrecedent = ecranCourant; }
+        ecranCourant = index;
         if (index == selection) {
             return;
         }

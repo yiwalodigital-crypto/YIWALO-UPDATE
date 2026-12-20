@@ -946,8 +946,8 @@ public class YiwaloVpnService extends VpnService {
         // Slow DNS (dnstt) : tunnel naturellement lent, on attend plus longtemps chaque réponse.
         final boolean slowMode = procDnstt != null;
         final long intervalle = slowMode ? 10000L : 5000L;
-        final int delaiSonde = slowMode ? 40000 : 20000;
-        final int echecsAvantRelance = slowMode ? 4 : 5;
+        final int delaiSonde = slowMode ? 40000 : 10000;
+        final int echecsAvantRelance = slowMode ? 4 : 3;
         final long patience = slowMode ? 90000L : 90000L;
         final long patienceChangement = slowMode ? 60000L : 45000L;
         reseauChange = false;
@@ -1027,7 +1027,7 @@ public class YiwaloVpnService extends VpnService {
                     Journal.ping(l);
                     // test d'une connexion NEUVE (comme les applications) toutes les 3 sondes
                     cycleNeuve++;
-                    if (!slowMode && cycleNeuve % 3 == 0) {
+                    if (!slowMode && cycleNeuve % 6 == 0) {
                         long f = tester(r, SONDES[0], 15000);
                         if (f < 0 && !arret && SONDES.length > 1) {
                             f = tester(r, SONDES[1], 15000);
@@ -1037,11 +1037,11 @@ public class YiwaloVpnService extends VpnService {
                         }
                         if (f < 0) {
                             neuvesEchecs++;
-                            if (neuvesEchecs >= 2) {
+                            if (neuvesEchecs >= 4) {
                                 Journal.pingTimeout();
                             detail("Connexion neuve sans reponse : " + causeSonde);
                             }
-                            if (neuvesEchecs >= 2 && reseauDisponible()
+                            if (neuvesEchecs >= 4 && reseauDisponible()
                                     && maintenant - derniereRelance > 90000L) {
                                 derniereRelance = SystemClock.elapsedRealtime();
                                 reconnexionRapide = true;
@@ -1049,7 +1049,7 @@ public class YiwaloVpnService extends VpnService {
                                         + "relance silencieuse du moteur.");
                             }
                         } else {
-                            neuvesEchecs = Math.max(0, neuvesEchecs - 1);
+                            neuvesEchecs = 0;
                         }
                     }
                     continue;
@@ -1739,7 +1739,7 @@ public class YiwaloVpnService extends VpnService {
                     if (nbAvertissementsMoteur < 80) {
                         nbAvertissementsMoteur++;
                         if (erreurMoteur) {
-                            Journal.erreur("[moteur] " + corps);
+                            /* erreur moteur masquée du journal */
                         } else {
                             Journal.avertissement("[moteur] " + corps);
                         }

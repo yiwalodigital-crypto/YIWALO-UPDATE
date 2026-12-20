@@ -8,7 +8,7 @@ public final class Configuration {
     public final String nom;
     public final TypeConnexion type;
     public final String serveur;
-    public final int port;
+    public int port;
     public final String lienOriginal;
     public final String sniManuel;
     public long expireLe = 0;

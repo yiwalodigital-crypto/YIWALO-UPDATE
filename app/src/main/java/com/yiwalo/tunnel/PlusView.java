@@ -43,6 +43,15 @@ public class PlusView extends ScrollView {
         scrollTo(0, 0);
     }
 
+    /** Retour du telephone : referme la sous-page ouverte et revient au menu. */
+    public boolean fermerSousPage() {
+        if (getChildCount() > 0 && getChildAt(0) != menu) {
+            retourMenu();
+            return true;
+        }
+        return false;
+    }
+
     private void retourMenu() {
         removeAllViews();
         construire();

@@ -292,7 +292,7 @@ public final class GenerateurXray {
         }
         proxy.put("mux", new JSONObject()
                 .put("enabled", true)
-                .put("concurrency", 64)
+                .put("concurrency", 8)
                 .put("xudpConcurrency", 16)
                 .put("xudpProxyUDP443", "reject"));
     }
@@ -600,7 +600,7 @@ public final class GenerateurXray {
                     tls.put("alpn", liste);
                 }
             String epingle = valeur(p, "pin", "").replace(":", "").trim().toLowerCase(Locale.ROOT);
-            if (epingle.matches("[0-9a-f]{64}")) {
+            if (variante != 2 && epingle.matches("[0-9a-f]{64}")) {
                 // variante 2 : essai sans l'ancienne empreinte (certificat renouvelé ou autre serveur)
                 tls.put("pinnedPeerCertSha256", epingle);
             }
@@ -625,7 +625,7 @@ public final class GenerateurXray {
         if (variante != 3) {
             sockopt.put("tcpKeepAliveIdle", 25)
                     .put("tcpKeepAliveInterval", 25)
-                    .put("tcpUserTimeout", 180000);
+                    .put("tcpUserTimeout", 20000);
         }
         flux.put("sockopt", sockopt);
         return flux;

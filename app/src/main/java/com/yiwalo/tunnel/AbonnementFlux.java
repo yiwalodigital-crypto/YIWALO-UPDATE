@@ -437,6 +437,7 @@ public final class AbonnementFlux {
         int n = 0;
         for (Configuration c : res.configurations) {
             c.certNonVerifie = true;
+            portPrefere(c);
             appliquer(c, cfg);   // certificat du VPS auto-signé, comme dans DarkTunnel
             if (store.ajouter(c)) n++;
         }
@@ -484,4 +485,28 @@ public final class AbonnementFlux {
                     .setPositiveButton("OK", null).show();
         } catch (RuntimeException ignore) { }
     }
+
+    /** Si 443 sert bien ce serveur en TLS, on l'utilise (Orange BF bride 445). Sinon, port d'origine. */
+    private static void portPrefere(Configuration c) {
+        try {
+            if (c.port == 443 || c.serveur == null) return;
+            if (c.type != TypeConnexion.TROJAN) return;
+            java.net.Socket brut = new java.net.Socket();
+            brut.connect(new java.net.InetSocketAddress(c.serveur, 443), 3000);
+            brut.setSoTimeout(3000);
+            javax.net.ssl.SSLContext sc = javax.net.ssl.SSLContext.getInstance("TLS");
+            sc.init(null, new javax.net.ssl.TrustManager[]{new javax.net.ssl.X509TrustManager() {
+                public void checkClientTrusted(java.security.cert.X509Certificate[] a, String b) { }
+                public void checkServerTrusted(java.security.cert.X509Certificate[] a, String b) { }
+                public java.security.cert.X509Certificate[] getAcceptedIssuers() { return new java.security.cert.X509Certificate[0]; }
+            }}, null);
+            String sni = (c.sniManuel != null && !c.sniManuel.isEmpty()) ? c.sniManuel : c.serveur;
+            try (javax.net.ssl.SSLSocket ss = (javax.net.ssl.SSLSocket) sc.getSocketFactory()
+                    .createSocket(brut, sni, 443, true)) {
+                ss.startHandshake();
+                c.port = 443;
+            }
+        } catch (Throwable ignore) { }
+    }
+
 }

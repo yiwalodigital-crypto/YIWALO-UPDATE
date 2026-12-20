@@ -80,7 +80,7 @@ public final class ImportateurLiens {
 
     private static String[] lignesDe(String texte) {
         java.util.regex.Pattern p = java.util.regex.Pattern.compile(
-                "(?i)(vless|vmess|trojan|ss)://[^\\s\"'<>]+");
+                "(?i)(vless|vmess|trojan|ss|hysteria2|hy2)://[^\\s\"'<>]+");
         List<String> liens = trouverLiens(p, texte);
         if (liens.isEmpty()) {
             String compact = texte.replaceAll("\\s", "");
@@ -121,12 +121,15 @@ public final class ImportateurLiens {
         if (bas.startsWith("ss://")) {
             return analyserShadowsocks(lien);
         }
+        if (bas.startsWith("hysteria2://") || bas.startsWith("hy2://")) {
+            return analyserHysteria2(lien);
+        }
         if (bas.startsWith("http://") || bas.startsWith("https://")) {
             throw new ErreurImport("Ceci est une adresse web et non une configuration. "
                     + "Les liens d'abonnement se gèrent dans l'onglet Abonnements.");
         }
         throw new ErreurImport("Format non reconnu. Formats pris en charge : "
-                + "vless://, vmess://, trojan:// et ss://. Les fichiers d'autres applications "
+                + "vless://, vmess://, trojan://, ss://, hysteria2:// et hy2://. Les fichiers d'autres applications "
                 + "(HTTP Injector, HTTP Custom, NPV Tunnel) ne sont pas directement compatibles.");
     }
 
@@ -402,6 +405,68 @@ public final class ImportateurLiens {
         }
         r.port = analyserPort(portTexte);
         return r;
+    }
+
+    private static Configuration analyserHysteria2(String lien) throws ErreurImport {
+        String reste = lien.substring(lien.indexOf("://") + 3);
+        String nom = "";
+        int d = reste.indexOf('#');
+        if (d >= 0) {
+            nom = decoder(reste.substring(d + 1));
+            reste = reste.substring(0, d);
+        }
+        String sansRequete = reste;
+        int q = sansRequete.indexOf('?');
+        if (q >= 0) {
+            sansRequete = sansRequete.substring(0, q);
+        }
+        int at = sansRequete.lastIndexOf('@');
+        if (at < 0) {
+            throw new ErreurImport("Mot de passe manquant dans le lien Hysteria2.");
+        }
+        String hp = sansRequete.substring(at + 1);
+        if (hp.endsWith("/")) {
+            hp = hp.substring(0, hp.length() - 1);
+        }
+        String hote;
+        String portTexte = "443";
+        if (hp.startsWith("[")) {
+            int fin = hp.indexOf(']');
+            if (fin < 0) {
+                throw new ErreurImport("Adresse du serveur invalide.");
+            }
+            hote = hp.substring(1, fin);
+            String r = hp.substring(fin + 1);
+            if (r.startsWith(":")) {
+                portTexte = r.substring(1);
+            }
+        } else {
+            int c = hp.lastIndexOf(':');
+            if (c >= 0) {
+                hote = hp.substring(0, c);
+                portTexte = hp.substring(c + 1);
+            } else {
+                hote = hp;
+            }
+        }
+        hote = hote.trim();
+        if (hote.isEmpty()) {
+            throw new ErreurImport("Adresse du serveur manquante.");
+        }
+        int m = portTexte.indexOf(',');
+        if (m >= 0) {
+            portTexte = portTexte.substring(0, m);
+        }
+        m = portTexte.indexOf('-');
+        if (m >= 0) {
+            portTexte = portTexte.substring(0, m);
+        }
+        int port = analyserPort(portTexte);
+        String normalise = "hysteria2://" + reste.substring(0, reste.length() == 0 ? 0 : reste.length())
+                + (d >= 0 ? "#" + lien.substring(lien.indexOf('#') + 1) : "");
+        String nomFinal = nom.trim().isEmpty() ? hote + ":" + port : nom.trim();
+        return new Configuration(UUID.randomUUID().toString(), nomFinal,
+                TypeConnexion.HYSTERIA2, hote, port, normalise);
     }
 
     private static int analyserPort(String texte) throws ErreurImport {
