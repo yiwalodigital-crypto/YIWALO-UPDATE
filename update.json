@@ -2,7 +2,7 @@
   "versionCode": 87,
   "versionName": "2.10.31",
   "apkUrl": "https://github.com/yiwalodigital-crypto/YIWALO-UPDATE/releases/download/v2.10.31/YIWALO-Tunnel-2.10.31.apk",
-  "sha256": "6b30e43788adabd8e227ccbfe2c6ecde994e4f4b4bf0d8781812101faed3972b",
-  "changelog": "- Le bouton retour du téléphone ferme les sous-menus\n- Moins de reconnexions inutiles",
+  "sha256": "c0e5d2db1cbb33765f0dab738078678a3701fb00b4ebcac25a0257e072c6c0d7",
+  "changelog": "- Bouton retour du téléphone : ferme les sous-menus\n- Import Hysteria2 (hysteria2:// et hy2://) et entrée Hysteria2 dans le +\n- Moins de reconnexions inutiles, connexion plus rapide",
   "force": false
 }
