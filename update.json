@@ -1,8 +1,8 @@
 {
-  "versionCode": 88,
-  "versionName": "2.10.32",
-  "apkUrl": "https://github.com/yiwalodigital-crypto/YIWALO-UPDATE/releases/download/v2.10.32/YIWALO-Tunnel-2.10.32.apk",
-  "sha256": "c763cac86a294c4c308fa213817b916e3595adad3f0d7a39a6e4e07bcb5233d9",
-  "changelog": "- Import : affiche la vraie erreur\n- Correction import Hysteria2",
+  "versionCode": 90,
+  "versionName": "2.10.34",
+  "apkUrl": "https://github.com/yiwalodigital-crypto/YIWALO-UPDATE/releases/download/v2.10.34/YIWALO-Tunnel-2.10.34.apk",
+  "sha256": "4a38948f3c6a7bb093d5e722e71c6cc4b99f0e2146c1a473428a2ff6ed136297",
+  "changelog": "- Nouveau serveur\n- Correction de la lenteur en Trojan",
   "force": false
 }
