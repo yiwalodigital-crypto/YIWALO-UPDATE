@@ -1,8 +1,8 @@
 {
-  "versionCode": 90,
-  "versionName": "2.10.34",
-  "apkUrl": "https://github.com/yiwalodigital-crypto/YIWALO-UPDATE/releases/download/v2.10.34/YIWALO-Tunnel-2.10.34.apk",
-  "sha256": "4a38948f3c6a7bb093d5e722e71c6cc4b99f0e2146c1a473428a2ff6ed136297",
-  "changelog": "- Nouveau serveur\n- Correction de la lenteur en Trojan",
+  "versionCode": 91,
+  "versionName": "2.10.35",
+  "apkUrl": "https://github.com/yiwalodigital-crypto/YIWALO-UPDATE/releases/download/v2.10.35/YIWALO-Tunnel-2.10.35.apk",
+  "sha256": "6e74f32debea4d9616876b99480412bbbcc30520243a860dc362a7d2c4c6180f",
+  "changelog": "- Nouveau serveur\n- Correction de la lenteur en Trojan\n- Essai gratuit à nouveau disponible",
   "force": false
 }
