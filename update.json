@@ -1,0 +1,8 @@
+{
+  "versionCode": 92,
+  "versionName": "2.10.36",
+  "apkUrl": "https://github.com/yiwalodigital-crypto/YIWALO-UPDATE/releases/download/v2.10.36/YIWALO-Tunnel-2.10.36.apk",
+  "sha256": "ba273111d260a9289e053712f0933bdbb43d2c29b271d2749281df96c666633e",
+  "changelog": "- Notification des nouvelles mises à jour\n- Essai gratuit à nouveau disponible",
+  "force": false
+}
